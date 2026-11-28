@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 950 600" width="950" height="600" font-family="Noto Sans SC, Helvetica, Arial, sans-serif">
+<defs><marker id="ar7c3aed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker></defs>
+<rect width="950" height="600" fill="#ffffff"/>
+<text x="24" y="32" font-size="17" fill="#111827" text-anchor="start" font-weight="600">Ascend 上的数据流与迭代同步</text>
+<text x="24" y="54" font-size="12" fill="#6b7280" text-anchor="start">大矩阵走分块 GEMM + 逐迭代同步；小矩阵可以一核吃下整个矩阵</text>
+<rect x="30" y="80" width="440" height="440" rx="10" fill="#f8fafc" stroke="#d1d5db" stroke-width="1.3"/>
+<text x="48" y="108" font-size="13" fill="#374151" text-anchor="start" font-weight="600">数据流：GM → L1 → L0 → MatMul / Vector</text>
+<text x="56" y="118" font-size="10" fill="#6b7280" text-anchor="start">X: m'×n'（已转置到 m'≤n'）</text>
+<rect x="56" y="126" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="86" y="126" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="116" y="126" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="146" y="126" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="176" y="126" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="206" y="126" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="56" y="148" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="86" y="148" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="116" y="148" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="146" y="148" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="176" y="148" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="206" y="148" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="56" y="170" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="86" y="170" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="116" y="170" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="146" y="170" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="176" y="170" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="206" y="170" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="56" y="192" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="86" y="192" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="116" y="192" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="146" y="192" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="176" y="192" width="28" height="20" rx="2" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="0.8"/>
+<rect x="206" y="192" width="28" height="20" rx="2" fill="#ede9fe" stroke="#c4b5fd" stroke-width="0.8"/>
+<line x1="146" y1="218" x2="146" y2="242" stroke="#7c3aed" stroke-width="2.0" marker-end="url(#ar7c3aed)"/>
+<rect x="56" y="246" width="220" height="70" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.1"/>
+<text x="68" y="268" font-size="12" fill="#5b21b6" text-anchor="start" font-weight="600">GM workspace</text>
+<text x="68" y="288" font-size="10" fill="#4c1d95" text-anchor="start">A: m'×m'（常放不下 UB）</text>
+<text x="68" y="306" font-size="10" fill="#4c1d95" text-anchor="start">X ping-pong: 2 份</text>
+<line x1="146" y1="316" x2="146" y2="336" stroke="#7c3aed" stroke-width="2.0" marker-end="url(#ar7c3aed)"/>
+<rect x="56" y="340" width="220" height="32" rx="5" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.0"/>
+<text x="68" y="361" font-size="11" fill="#4c1d95" text-anchor="start">L1：X / A 的 tile</text>
+<rect x="56" y="376" width="220" height="32" rx="5" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.0"/>
+<text x="68" y="397" font-size="11" fill="#4c1d95" text-anchor="start">L0A / L0B：矩阵 tile</text>
+<rect x="56" y="412" width="220" height="32" rx="5" fill="#ede9fe" stroke="#c4b5fd" stroke-width="1.0"/>
+<text x="68" y="433" font-size="11" fill="#4c1d95" text-anchor="start">MatMul：XX^T, A^2, BX</text>
+<rect x="56" y="448" width="220" height="32" rx="5" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.0"/>
+<text x="68" y="469" font-size="11" fill="#4c1d95" text-anchor="start">L0C：fp32 累加</text>
+<rect x="290" y="340" width="160" height="72" rx="6" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.1"/>
+<text x="302" y="362" font-size="12" fill="#92400e" text-anchor="start" font-weight="600">Muls / Add</text>
+<text x="302" y="382" font-size="10" fill="#7c2d12" text-anchor="start">B = bA + cA^2</text>
+<text x="302" y="400" font-size="10" fill="#7c2d12" text-anchor="start">X ← aX + B X</text>
+<text x="290" y="436" font-size="10" fill="#6b7280" text-anchor="start">SYRK：XX^T 与 A^2 都是对称积，</text>
+<text x="290" y="452" font-size="10" fill="#6b7280" text-anchor="start">后端支持时可省一半 Cube 计算。</text>
+<text x="48" y="498" font-size="10" fill="#4b5563" text-anchor="start">A 是 m'×m' 的中间矩阵，不是 O(mn) 的临时向量；</text>
+<text x="48" y="514" font-size="10" fill="#4b5563" text-anchor="start">这是 NS 与逐元素优化器最大的结构差异。</text>
+<rect x="500" y="80" width="420" height="440" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.3"/>
+<text x="518" y="108" font-size="13" fill="#92400e" text-anchor="start" font-weight="600">同步策略：没有网格栅栏，就要做选择</text>
+<text x="518" y="134" font-size="11" fill="#374151" text-anchor="start" font-weight="600">① kernel-per-iteration（大矩阵起步）</text>
+<text x="518" y="160" font-size="9" fill="#6b7280" text-anchor="start">k=1</text>
+<rect x="556" y="146" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="586" y="160" font-size="9" fill="#5b21b6" text-anchor="middle">XX^T</text>
+<rect x="624" y="146" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="654" y="160" font-size="9" fill="#5b21b6" text-anchor="middle">A^2</text>
+<rect x="692" y="146" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="722" y="160" font-size="9" fill="#5b21b6" text-anchor="middle">BX</text>
+<text x="518" y="188" font-size="9" fill="#6b7280" text-anchor="start">k=2</text>
+<rect x="556" y="174" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="586" y="188" font-size="9" fill="#5b21b6" text-anchor="middle">XX^T</text>
+<rect x="624" y="174" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="654" y="188" font-size="9" fill="#5b21b6" text-anchor="middle">A^2</text>
+<rect x="692" y="174" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="722" y="188" font-size="9" fill="#5b21b6" text-anchor="middle">BX</text>
+<text x="518" y="216" font-size="9" fill="#6b7280" text-anchor="start">k=3</text>
+<rect x="556" y="202" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="586" y="216" font-size="9" fill="#5b21b6" text-anchor="middle">XX^T</text>
+<rect x="624" y="202" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="654" y="216" font-size="9" fill="#5b21b6" text-anchor="middle">A^2</text>
+<rect x="692" y="202" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="722" y="216" font-size="9" fill="#5b21b6" text-anchor="middle">BX</text>
+<text x="518" y="244" font-size="9" fill="#6b7280" text-anchor="start">k=4</text>
+<rect x="556" y="230" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="586" y="244" font-size="9" fill="#5b21b6" text-anchor="middle">XX^T</text>
+<rect x="624" y="230" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="654" y="244" font-size="9" fill="#5b21b6" text-anchor="middle">A^2</text>
+<rect x="692" y="230" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="722" y="244" font-size="9" fill="#5b21b6" text-anchor="middle">BX</text>
+<text x="518" y="272" font-size="9" fill="#6b7280" text-anchor="start">k=5</text>
+<rect x="556" y="258" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="586" y="272" font-size="9" fill="#5b21b6" text-anchor="middle">XX^T</text>
+<rect x="624" y="258" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="654" y="272" font-size="9" fill="#5b21b6" text-anchor="middle">A^2</text>
+<rect x="692" y="258" width="60" height="20" rx="3" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.8"/>
+<text x="722" y="272" font-size="9" fill="#5b21b6" text-anchor="middle">BX</text>
+<line x1="548" y1="144" x2="548" y2="286" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="518" y="306" font-size="10" fill="#7c2d12" text-anchor="start">5 次 launch / 15 个 MatMul；简单，launch 开销大。</text>
+<text x="518" y="334" font-size="11" fill="#374151" text-anchor="start" font-weight="600">② persistent + 全局屏障（小矩阵/低延迟）</text>
+<rect x="520" y="346" width="54" height="24" rx="3" fill="#ede9fe" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="547" y="362" font-size="9" fill="#5b21b6" text-anchor="middle">iter 1</text>
+<line x1="580" y1="346" x2="580" y2="370" stroke="#dc2626" stroke-width="2.0"/>
+<rect x="586" y="346" width="54" height="24" rx="3" fill="#ede9fe" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="613" y="362" font-size="9" fill="#5b21b6" text-anchor="middle">iter 2</text>
+<line x1="646" y1="346" x2="646" y2="370" stroke="#dc2626" stroke-width="2.0"/>
+<rect x="652" y="346" width="54" height="24" rx="3" fill="#ede9fe" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="679" y="362" font-size="9" fill="#5b21b6" text-anchor="middle">iter 3</text>
+<line x1="712" y1="346" x2="712" y2="370" stroke="#dc2626" stroke-width="2.0"/>
+<rect x="718" y="346" width="54" height="24" rx="3" fill="#ede9fe" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="745" y="362" font-size="9" fill="#5b21b6" text-anchor="middle">iter 4</text>
+<line x1="778" y1="346" x2="778" y2="370" stroke="#dc2626" stroke-width="2.0"/>
+<rect x="784" y="346" width="54" height="24" rx="3" fill="#ede9fe" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="811" y="362" font-size="9" fill="#5b21b6" text-anchor="middle">iter 5</text>
+<text x="518" y="390" font-size="10" fill="#7c2d12" text-anchor="start">1 次 launch；需 workspace 原子或 AscendC 同步；</text>
+<text x="518" y="406" font-size="10" fill="#7c2d12" text-anchor="start">TileLang 没有可用的网格栅栏。</text>
+<text x="518" y="434" font-size="11" fill="#374151" text-anchor="start" font-weight="600">③ one matrix per core（专家/小形状）</text>
+<rect x="520" y="446" width="52" height="34" rx="3" fill="#ffffff" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="546" y="468" font-size="10" fill="#5b21b6" text-anchor="middle" font-weight="600">NS5</text>
+<rect x="590" y="446" width="52" height="34" rx="3" fill="#ffffff" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="616" y="468" font-size="10" fill="#5b21b6" text-anchor="middle" font-weight="600">NS5</text>
+<rect x="660" y="446" width="52" height="34" rx="3" fill="#ffffff" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="686" y="468" font-size="10" fill="#5b21b6" text-anchor="middle" font-weight="600">NS5</text>
+<rect x="730" y="446" width="52" height="34" rx="3" fill="#ffffff" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="756" y="468" font-size="10" fill="#5b21b6" text-anchor="middle" font-weight="600">NS5</text>
+<text x="518" y="500" font-size="10" fill="#7c2d12" text-anchor="start">一核吃下整个矩阵；矩阵间并行；无跨核屏障。</text>
+<text x="30" y="560" font-size="12" fill="#4b5563" text-anchor="start">图中 MatMul/Muls/Add 为 CANN 已有算子。选择顺序：先看矩阵能否放进单核；不能，再在多次 launch 与持久核之间按形状分档。</text>
+</svg>

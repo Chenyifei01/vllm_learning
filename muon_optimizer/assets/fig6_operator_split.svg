@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 950 620" width="950" height="620" font-family="Noto Sans SC, Helvetica, Arial, sans-serif">
+<defs><marker id="ar7c3aed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker><marker id="ar2563eb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker><marker id="ar9ca3af" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9ca3af"/></marker></defs>
+<rect width="950" height="620" fill="#ffffff"/>
+<text x="24" y="32" font-size="17" fill="#111827" text-anchor="start" font-weight="600">两个步骤的边界、组合链与三种融合方式</text>
+<text x="24" y="54" font-size="12" fill="#6b7280" text-anchor="start">不引入新算子名：NS 用 MatMul/Muls/Add 组合，Muon 更新复用 ApplyMomentum / ApplyAdamW</text>
+<rect x="40" y="90" width="420" height="170" rx="10" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.4"/>
+<text x="58" y="116" font-size="15" fill="#5b21b6" text-anchor="start" font-weight="600">Newton-Schulz 正交化（已有算子组合）</text>
+<text x="58" y="146" font-size="12" fill="#4c1d95" text-anchor="start">归一化：ReduceSum + Sqrt + RealDiv</text>
+<text x="58" y="170" font-size="12" fill="#4c1d95" text-anchor="start">Gram：MatMul(XX^T)、MatMul(A^2)</text>
+<text x="58" y="194" font-size="12" fill="#4c1d95" text-anchor="start">多项式：Muls + Add</text>
+<text x="58" y="218" font-size="12" fill="#4c1d95" text-anchor="start">更新：MatMul(B,X) + Muls + Add</text>
+<text x="58" y="242" font-size="12" fill="#4c1d95" text-anchor="start">转置：Transpose / Cast</text>
+<rect x="500" y="90" width="410" height="170" rx="10" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.4"/>
+<text x="518" y="116" font-size="15" fill="#1d4ed8" text-anchor="start" font-weight="600">Muon 参数更新（复用优化器算子）</text>
+<text x="518" y="146" font-size="12" fill="#1e3a8a" text-anchor="start">动量：ApplyMomentum(lr=0) / Muls+Add</text>
+<text x="518" y="170" font-size="12" fill="#1e3a8a" text-anchor="start">正交化：上面的 NS 组合</text>
+<text x="518" y="194" font-size="12" fill="#1e3a8a" text-anchor="start">缩放 + WD：Muls + Sub / Axpy</text>
+<text x="518" y="218" font-size="12" fill="#1e3a8a" text-anchor="start">非 Muon 参数：ApplyAdamW / ApplyAdamWV2</text>
+<line x1="500" y1="160" x2="464" y2="160" stroke="#7c3aed" stroke-width="2.0" marker-end="url(#ar7c3aed)"/>
+<text x="482" y="150" font-size="10" fill="#6b7280" text-anchor="middle">调用</text>
+<line x1="464" y1="184" x2="500" y2="184" stroke="#2563eb" stroke-width="2.0" marker-end="url(#ar2563eb)"/>
+<text x="482" y="202" font-size="10" fill="#6b7280" text-anchor="middle">O</text>
+<rect x="40" y="286" width="880" height="86" rx="10" fill="#f9fafb" stroke="#d1d5db" stroke-width="1.2"/>
+<text x="58" y="308" font-size="12" fill="#374151" text-anchor="start" font-weight="600">一次 Muon 更新的组合链（全部为 CANN 已有算子）</text>
+<rect x="58" y="320" width="170" height="40" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.1"/>
+<text x="143" y="337" font-size="11" fill="#5b21b6" text-anchor="middle" font-weight="600">ApplyMomentum</text>
+<text x="143" y="353" font-size="9" fill="#6b7280" text-anchor="middle">动量（lr=0）</text>
+<rect x="282" y="320" width="170" height="40" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.1"/>
+<text x="367" y="337" font-size="11" fill="#5b21b6" text-anchor="middle" font-weight="600">NS 组合</text>
+<text x="367" y="353" font-size="9" fill="#6b7280" text-anchor="middle">MatMul / Muls / Add</text>
+<rect x="526" y="320" width="170" height="40" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.1"/>
+<text x="611" y="337" font-size="11" fill="#5b21b6" text-anchor="middle" font-weight="600">Muls + Sub/Axpy</text>
+<text x="611" y="353" font-size="9" fill="#6b7280" text-anchor="middle">缩放 / WD / 写回</text>
+<rect x="746" y="320" width="170" height="40" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.1"/>
+<text x="831" y="337" font-size="11" fill="#5b21b6" text-anchor="middle" font-weight="600">写回 W</text>
+<text x="831" y="353" font-size="9" fill="#6b7280" text-anchor="middle">Cast 可选</text>
+<line x1="228" y1="340" x2="278" y2="340" stroke="#9ca3af" stroke-width="1.8" marker-end="url(#ar9ca3af)"/>
+<line x1="472" y1="340" x2="522" y2="340" stroke="#9ca3af" stroke-width="1.8" marker-end="url(#ar9ca3af)"/>
+<line x1="716" y1="340" x2="766" y2="340" stroke="#9ca3af" stroke-width="1.8" marker-end="url(#ar9ca3af)"/>
+<rect x="30" y="400" width="280" height="160" rx="10" fill="#ffffff" stroke="#d1d5db" stroke-width="1.2"/>
+<text x="44" y="426" font-size="13" fill="#111827" text-anchor="start" font-weight="600">(a) 分开调用（推荐起步）</text>
+<text x="44" y="454" font-size="11" fill="#4b5563" text-anchor="start">NS 组合写 O 到 GM</text>
+<text x="44" y="476" font-size="11" fill="#4b5563" text-anchor="start">更新步骤读 O</text>
+<text x="44" y="504" font-size="11" fill="#4b5563" text-anchor="start">代价：O 往返 2mn</text>
+<text x="44" y="526" font-size="11" fill="#4b5563" text-anchor="start">优点：可复用、可对拍</text>
+<rect x="335" y="400" width="280" height="160" rx="10" fill="#ffffff" stroke="#d1d5db" stroke-width="1.2"/>
+<text x="349" y="426" font-size="13" fill="#111827" text-anchor="start" font-weight="600">(b) NS + epilogue</text>
+<text x="349" y="454" font-size="11" fill="#4b5563" text-anchor="start">最后一步 MatMul 输出</text>
+<text x="349" y="476" font-size="11" fill="#4b5563" text-anchor="start">直接 Muls / Axpy 写 W</text>
+<text x="349" y="504" font-size="11" fill="#4b5563" text-anchor="start">省 O 往返和一次 launch</text>
+<text x="349" y="526" font-size="11" fill="#4b5563" text-anchor="start">与 W 布局耦合，难复用</text>
+<rect x="640" y="400" width="280" height="160" rx="10" fill="#ffffff" stroke="#d1d5db" stroke-width="1.2"/>
+<text x="654" y="426" font-size="13" fill="#111827" text-anchor="start" font-weight="600">(c) 全融合（后续）</text>
+<text x="654" y="454" font-size="11" fill="#4b5563" text-anchor="start">ApplyMomentum + NS + 写回</text>
+<text x="654" y="476" font-size="11" fill="#4b5563" text-anchor="start">一个 kernel 完成</text>
+<text x="654" y="504" font-size="11" fill="#4b5563" text-anchor="start">最少 launch / 往返</text>
+<text x="654" y="526" font-size="11" fill="#4b5563" text-anchor="start">需 5 次跨核同步，风险高</text>
+<text x="30" y="586" font-size="12" fill="#4b5563" text-anchor="start">图中算子均为 CANN 已注册算子；本文不新增算子名。</text>
+<text x="30" y="604" font-size="11" fill="#6b7280" text-anchor="start">ApplyMomentum 复用为动量时 lr=0，避免用原始动量提前写 W；融合只改变中间结果停留位置。</text>
+</svg>

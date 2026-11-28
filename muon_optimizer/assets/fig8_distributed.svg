@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 950 620" width="950" height="620" font-family="Noto Sans SC, Helvetica, Arial, sans-serif">
+<defs><marker id="ar7c3aed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/></marker></defs>
+<rect width="950" height="620" fill="#ffffff"/>
+<text x="24" y="32" font-size="17" fill="#111827" text-anchor="start" font-weight="600">分布式语义：正交化是全局操作</text>
+<text x="24" y="54" font-size="12" fill="#6b7280" text-anchor="start">对完整矩阵做 NS 与对各分片分别做 NS 不是一回事；切分方向决定用左迭代还是右迭代</text>
+<rect x="30" y="80" width="440" height="230" rx="10" fill="#f8fafc" stroke="#d1d5db" stroke-width="1.2"/>
+<text x="48" y="108" font-size="13" fill="#374151" text-anchor="start" font-weight="600">DP：每张卡一份完整矩阵</text>
+<rect x="60" y="130" width="110" height="64" rx="6" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="115" y="158" font-size="12" fill="#5b21b6" text-anchor="middle" font-weight="600">rank 0</text>
+<text x="115" y="176" font-size="10" fill="#4c1d95" text-anchor="middle">完整 W</text>
+<rect x="240" y="130" width="110" height="64" rx="6" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="295" y="158" font-size="12" fill="#5b21b6" text-anchor="middle" font-weight="600">rank 1</text>
+<text x="295" y="176" font-size="10" fill="#4c1d95" text-anchor="middle">完整 W</text>
+<line x1="174" y1="150" x2="236" y2="150" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#ar7c3aed)"/>
+<line x1="236" y1="174" x2="174" y2="174" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#ar7c3aed)"/>
+<text x="205" y="120" font-size="10" fill="#6b7280" text-anchor="middle">梯度 all-reduce</text>
+<text x="60" y="224" font-size="10" fill="#4b5563" text-anchor="start">每卡本地做 NS；DP 维不需要额外通信。</text>
+<text x="60" y="244" font-size="10" fill="#4b5563" text-anchor="start">优化器状态可再按 ZeRO 切分（见右下）。</text>
+<rect x="490" y="80" width="440" height="230" rx="10" fill="#f8fafc" stroke="#d1d5db" stroke-width="1.2"/>
+<text x="508" y="108" font-size="13" fill="#374151" text-anchor="start" font-weight="600">TP 列切分：左迭代，m'×m' Gram</text>
+<rect x="508" y="126" width="72" height="54" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.0"/>
+<text x="544" y="148" font-size="10" fill="#5b21b6" text-anchor="middle" font-weight="600">rank0</text>
+<text x="544" y="166" font-size="9" fill="#4c1d95" text-anchor="middle">列块</text>
+<rect x="586" y="126" width="72" height="54" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.0"/>
+<text x="622" y="148" font-size="10" fill="#5b21b6" text-anchor="middle" font-weight="600">rank1</text>
+<text x="622" y="166" font-size="9" fill="#4c1d95" text-anchor="middle">列块</text>
+<line x1="544" y1="182" x2="544" y2="206" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<line x1="622" y1="182" x2="622" y2="206" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<rect x="508" y="208" width="72" height="30" rx="4" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.9"/>
+<text x="544" y="228" font-size="9" fill="#5b21b6" text-anchor="middle">X0 X0^T</text>
+<rect x="586" y="208" width="72" height="30" rx="4" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.9"/>
+<text x="622" y="228" font-size="9" fill="#5b21b6" text-anchor="middle">X1 X1^T</text>
+<line x1="662" y1="223" x2="676" y2="223" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<rect x="680" y="204" width="66" height="34" rx="4" fill="#fffbeb" stroke="#f59e0b" stroke-width="0.9"/>
+<text x="713" y="218" font-size="9" fill="#92400e" text-anchor="middle" font-weight="600">Σ 求和</text>
+<text x="713" y="232" font-size="8" fill="#7c2d12" text-anchor="middle">全局 m'×m'</text>
+<line x1="748" y1="221" x2="762" y2="221" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<rect x="766" y="204" width="90" height="34" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="0.9"/>
+<text x="811" y="218" font-size="9" fill="#5b21b6" text-anchor="middle" font-weight="600">P_L（m'×m'）</text>
+<text x="811" y="232" font-size="8" fill="#4c1d95" text-anchor="middle">各卡相同</text>
+<text x="508" y="262" font-size="9" fill="#4b5563" text-anchor="start">每卡全行、部分列；本地 Gram 可直接相加。</text>
+<text x="508" y="280" font-size="9" fill="#4b5563" text-anchor="start">本地更新：X_i' = P_L X_i（只用自己的列块）。</text>
+<text x="508" y="298" font-size="9" fill="#4b5563" text-anchor="start">每步 all-reduce m'×m'；全局范数是标量 all-reduce。</text>
+<rect x="30" y="330" width="440" height="230" rx="10" fill="#f8fafc" stroke="#d1d5db" stroke-width="1.2"/>
+<text x="48" y="358" font-size="13" fill="#374151" text-anchor="start" font-weight="600">TP 行切分：右迭代，n'×n' Gram</text>
+<rect x="48" y="376" width="120" height="30" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.0"/>
+<text x="108" y="396" font-size="9" fill="#5b21b6" text-anchor="middle">rank0 行块</text>
+<rect x="48" y="412" width="120" height="30" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.0"/>
+<text x="108" y="432" font-size="9" fill="#5b21b6" text-anchor="middle">rank1 行块</text>
+<text x="48" y="460" font-size="9" fill="#6b7280" text-anchor="start">部分行、全列；m_i×n</text>
+<line x1="172" y1="391" x2="190" y2="391" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<line x1="172" y1="427" x2="190" y2="427" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<rect x="194" y="376" width="80" height="30" rx="4" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.9"/>
+<text x="234" y="396" font-size="9" fill="#5b21b6" text-anchor="middle">X0^T X0</text>
+<rect x="194" y="412" width="80" height="30" rx="4" fill="#ffffff" stroke="#c4b5fd" stroke-width="0.9"/>
+<text x="234" y="432" font-size="9" fill="#5b21b6" text-anchor="middle">X1^T X1</text>
+<text x="234" y="460" font-size="9" fill="#6b7280" text-anchor="middle">n'×n'</text>
+<line x1="278" y1="399" x2="292" y2="407" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<line x1="278" y1="435" x2="292" y2="427" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<rect x="296" y="394" width="68" height="40" rx="4" fill="#fffbeb" stroke="#f59e0b" stroke-width="0.9"/>
+<text x="330" y="410" font-size="9" fill="#92400e" text-anchor="middle" font-weight="600">Σ 求和</text>
+<text x="330" y="425" font-size="8" fill="#7c2d12" text-anchor="middle">全局 n'×n'</text>
+<line x1="368" y1="414" x2="382" y2="414" stroke="#7c3aed" stroke-width="1.5" marker-end="url(#ar7c3aed)"/>
+<rect x="386" y="394" width="82" height="40" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="0.9"/>
+<text x="427" y="410" font-size="9" fill="#5b21b6" text-anchor="middle" font-weight="600">P_R（n'×n'）</text>
+<text x="427" y="425" font-size="8" fill="#4c1d95" text-anchor="middle">各卡相同</text>
+<text x="48" y="492" font-size="9" fill="#4b5563" text-anchor="start">本地更新：X_i' = X_i P_R（只用自己的行块）。</text>
+<text x="48" y="510" font-size="9" fill="#4b5563" text-anchor="start">左迭代需要 gather 全部行；直接加本地 m_i×m_i 是错的。</text>
+<text x="48" y="528" font-size="9" fill="#4b5563" text-anchor="start">每步 all-reduce n'×n'；全局范数是标量 all-reduce。</text>
+<rect x="490" y="330" width="440" height="230" rx="10" fill="#f8fafc" stroke="#d1d5db" stroke-width="1.2"/>
+<text x="508" y="358" font-size="13" fill="#374151" text-anchor="start" font-weight="600">ZeRO / owner-rank：gather → NS → scatter</text>
+<rect x="508" y="372" width="54" height="20" rx="3" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="535" y="386" font-size="8" fill="#5b21b6" text-anchor="middle">shard 0</text>
+<rect x="508" y="398" width="54" height="20" rx="3" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="535" y="412" font-size="8" fill="#5b21b6" text-anchor="middle">shard 1</text>
+<rect x="508" y="424" width="54" height="20" rx="3" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="535" y="438" font-size="8" fill="#5b21b6" text-anchor="middle">shard 2</text>
+<rect x="508" y="450" width="54" height="20" rx="3" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="0.8"/>
+<text x="535" y="464" font-size="8" fill="#5b21b6" text-anchor="middle">shard 3</text>
+<polyline points="566,382 600,382 600,410 614,410" fill="none" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#ar7c3aed)"/>
+<rect x="618" y="386" width="104" height="48" rx="5" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.0"/>
+<text x="670" y="404" font-size="9" fill="#92400e" text-anchor="middle" font-weight="600">owner：完整矩阵</text>
+<text x="670" y="420" font-size="9" fill="#7c2d12" text-anchor="middle">gather → NS5</text>
+<polyline points="722,410 760,410 760,440 744,440" fill="none" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#ar7c3aed)"/>
+<text x="728" y="378" font-size="9" fill="#6b7280" text-anchor="middle">scatter</text>
+<rect x="650" y="444" width="120" height="30" rx="4" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="0.9"/>
+<text x="710" y="463" font-size="9" fill="#5b21b6" text-anchor="middle">各卡参数更新</text>
+<text x="508" y="500" font-size="9" fill="#4b5563" text-anchor="start">不同矩阵分给不同 owner，按 wave 均衡。</text>
+<text x="508" y="520" font-size="9" fill="#4b5563" text-anchor="start">通信约 2mn；计算集中在一张卡。</text>
+<text x="30" y="590" font-size="12" fill="#4b5563" text-anchor="start">blockwise：各分片独立 NS，是近似；是否可用要看收敛/精度，而不是只看 loss 曲线。</text>
+</svg>
