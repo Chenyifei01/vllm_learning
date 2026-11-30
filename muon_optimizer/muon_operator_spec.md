@@ -11,8 +11,8 @@
 | `golden_muon.py` | `resolve_schedule` / `newton_schulz` / `update_scale` / `muon_update` 及自检 | 完成，可直接对拍 |
 | 本文 §3 | `NewtonSchulz` 算子信息、参数接口 | 草案，待评审 |
 | 本文 §4 | `MuonUpdate` 算子信息、参数接口 | 草案，待评审 |
-| `newton_schulz` kernel | Ascend C / TBE 实现 | 待开发 |
-| `muon_update` kernel | Ascend C / TBE 实现（可复用 NS kernel） | 待开发 |
+| `newton_schulz` kernel | TileLang（Ascend）v1：`tilelang/examples/ascend/newton_schulz/kernel.py` | 完成，34 个用例对拍通过 |
+| `muon_update` kernel | 同目录 `muon_update.py`，复用 NS 迭代 | 完成，25 个用例对拍通过 |
 | 图模式适配 | torch_npu 注册、aclnn 接口 | 待开发 |
 
 两个算子的定位：
@@ -445,6 +445,40 @@ var, accum = torch.ops.npu.npu_muon_update(
 [PASS] schedule：单组复用、短 schedule 重复最后一组
 [PASS] scale_shape 覆盖：分片按全局形状缩放
 ```
+
+### 7.4 v1 实现状态（TileLang / Ascend950DT）
+
+代码在 `tilelang` 仓库 `examples/ascend/newton_schulz/`（分支
+`feat/muon-newton-schulz`）：`kernel.py`（NewtonSchulz）、`muon_update.py`
+（MuonUpdate）、两个测试文件（34 + 25 个用例）和两个 benchmark。
+
+实现形态：
+
+- 归一化与动量/方向计算按列分块（两遍：先求平方和或写未归一化方向，再缩放），UB 占用与长边无关。
+- Gram `XXᵀ`、`A²`、`(bA+cA²)X` 全部走 Cube GEMM，FP32 累加；`Xᵀ` 由 GM→L1 转置加载得到。
+- `muon_update` 复用 NS 迭代内核（不生成中间输出），`lr` 为 host 标量入参，`weight_decay` 与缩放因子作为编译期常量。
+
+实测（5 步、bf16、`scale_mode=2`）：
+
+```text
+  128x256  | prep  18.9 us | iterate 155.8 us | apply 12.9 us | total  180.7 us
+  128x1024 | prep  73.1 us | iterate 461.2 us | apply 23.0 us | total  556.4 us
+  128x4096 | prep 287.1 us | iterate 1683.4 us | apply 88.6 us | total 2058.0 us
+```
+
+精度（把同样舍入后的输入喂给 fp64 golden；64×64 / 128×256 / 128×512 / 128×1024，3 个种子取最差）：
+
+| dtype | `var` | `accum` |
+|---|---|---|
+| bf16 | 6.0e-5 | 4.1e-4 |
+| fp16 | 6.9e-6 | 5.6e-5 |
+| fp32 | 5.1e-8 | 4.1e-8 |
+
+v1 边界与已知瓶颈：
+
+- 短边（`min(m,n)`）要求 32 的倍数且 ≤ 128：Gram 与 `A²` 常驻 L1、整个 NS 状态在 1 个 AI core 上；更大矩阵需要多 block 分块（Gram 需跨 block 归约或在每 block 冗余计算）。
+- 单核导致迭代只有 ~0.8 TFLOPS（设备有 28 个 cube core），是主要待优化点；把列分块铺到多 block 是下一步。
+- 仅 2-D；3-D 批处理在 Python 层循环。
 
 ## 8 待定项
 
