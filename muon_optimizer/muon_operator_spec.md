@@ -446,25 +446,43 @@ var, accum = torch.ops.npu.npu_muon_update(
 [PASS] scale_shape 覆盖：分片按全局形状缩放
 ```
 
-### 7.4 v1 实现状态（TileLang / Ascend950DT）
+### 7.4 实现状态（TileLang / Ascend950DT）
 
 代码在 `tilelang` 仓库 `examples/ascend/newton_schulz/`（分支
 `feat/muon-newton-schulz`）：`kernel.py`（NewtonSchulz）、`muon_update.py`
-（MuonUpdate）、两个测试文件（34 + 25 个用例）和两个 benchmark。
+（MuonUpdate，自动选择单核/多块）、`multiblock.py`（多块路径）、三个测试文件
+（34 + 25 + 53 个用例）和三个 benchmark。
 
 实现形态：
 
-- 归一化与动量/方向计算按列分块（两遍：先求平方和或写未归一化方向，再缩放），UB 占用与长边无关。
-- Gram `XXᵀ`、`A²`、`(bA+cA²)X` 全部走 Cube GEMM，FP32 累加；`Xᵀ` 由 GM→L1 转置加载得到。
-- `muon_update` 复用 NS 迭代内核（不生成中间输出），`lr` 为 host 标量入参，`weight_decay` 与缩放因子作为编译期常量。
+- **v1（单核）**：归一化与动量/方向计算按列分块（两遍：先求平方和或写未归一化方向，再缩放），UB 占用与长边无关；Gram `XXᵀ`、`A²`、`(bA+cA²)X` 全部走 Cube GEMM，FP32 累加；`Xᵀ` 由 GM→L1 转置加载得到。
+- **多块**（`m*m*n*steps ≥ 1.6e7` 自动启用，或 `mb=True`）：一步 11 次派发 —— `muon_prep_rows`（32 块行切）+ 5×（`ns_gram_rows` 4×4 tile / `ns_step` 16 块列切）；归一化折进首步系数，解耦权重衰减折进末步 epilogue。iterate 用 **fp16**（fp32 输入仍保持 fp32 iterate）；16-bit GEMM 操作数把 128×4096 的 Gram / 输出从 17.1 / 21.8 µs 降到 6.9 / 6.9 µs。
+- 驱动直调 `adapter.executable`（跳过 JIT 封装，逐位一致），host 派发 ~6.5 µs/次；整步可被 `torch.npu.NPUGraph` 捕获（需先安装 torch 流交换），replay 43–85 µs。
 
-实测（5 步、bf16、`scale_mode=2`）：
+实测（5 步、bf16 输入、`scale_mode=2`，同进程 3×50 排队取最优）：
 
-```text
-  128x256  | prep  18.9 us | iterate 155.8 us | apply 12.9 us | total  180.7 us
-  128x1024 | prep  73.1 us | iterate 461.2 us | apply 23.0 us | total  556.4 us
-  128x4096 | prep 287.1 us | iterate 1683.4 us | apply 88.6 us | total 2058.0 us
-```
+| 形状 | v1 单核 | 多块 eager | 多块 NPU Graph |
+|---|---|---|---|
+| 128×256 | 181.3 µs | 92.3 µs | 43.3 µs |
+| 128×512 | 305.7 µs | 91.3 µs | 46.8 µs |
+| 128×1024 | 556.8 µs | 92.7 µs | 45.9 µs |
+| 128×2048 | 1057.5 µs | 91.1 µs | 58.4 µs |
+| 128×4096 | 2060.1 µs | 92.0 µs | 85.0 µs |
+
+分阶段（128×4096）：v1 为 prep 287.1 / iterate 1683.4 / apply 88.6 / total 2058.0 µs；
+多块设备时间（msprof）为 prep 6.5 / Gram 6.9 / 单个 NS step 6.9 µs，合计 73.5 µs。
+
+带宽与算力利用率（128×4096，设备 73.5 µs；名义流量按每次 GM 读写累加，不扣 L2）：
+
+| 项 | 数值 |
+|---|---|
+| 每元素流量 | 132 B（prep 8 + 5×(Gram 16 + step 8) + apply 4） |
+| 总流量 | ~69 MB |
+| 有效带宽 | 941 GB/s = 4 TB/s 的 23.5% = 16 块拷贝上限（1776 GB/s）的 53% |
+| 有效算力 | 18.5 TFLOPS = 实测 16 块 16-bit GEMM 上限（19.6 TFLOPS）的 94% |
+
+多块路径已把 16 块的 Cube 吃满，剩余成本是 host 派发（11 次 launch），由 NPU 图
+消掉；该算子是**算力/派发受限**，带宽利用率不是它的决策指标。
 
 精度（把同样舍入后的输入喂给 fp64 golden；64×64 / 128×256 / 128×512 / 128×1024，3 个种子取最差）：
 
@@ -474,10 +492,13 @@ var, accum = torch.ops.npu.npu_muon_update(
 | fp16 | 6.9e-6 | 5.6e-5 |
 | fp32 | 5.1e-8 | 4.1e-8 |
 
-v1 边界与已知瓶颈：
+多块 fp16 iterate 整步对 fp64 golden：`var` 5.0e-5、`accum` 4e-8；5 步后 fp16
+比 bf16 准 8 倍（4.9e-4 vs 3.9e-3），CANN 组合路径为 bf16、图内 110 µs。
 
-- 短边（`min(m,n)`）要求 32 的倍数且 ≤ 128：Gram 与 `A²` 常驻 L1、整个 NS 状态在 1 个 AI core 上；更大矩阵需要多 block 分块（Gram 需跨 block 归约或在每 block 冗余计算）。
-- 单核导致迭代只有 ~0.8 TFLOPS（设备有 28 个 cube core），是主要待优化点；把列分块铺到多 block 是下一步。
+边界与已知瓶颈：
+
+- 单核路径短边（`min(m,n)`）要求 32 的倍数且 ≤ 128：Gram 与 `A²` 常驻 L1、整个 NS 状态在 1 个 AI core 上。
+- 多块路径额外要求形状可分块（`m%2==0`、`m/nb ≥ 16`、`n/nb` 是 32 的倍数）；`mb=True/False` 可强制。128×128、64×512 多块反而慢，留在 v1。
 - 仅 2-D；3-D 批处理在 Python 层循环。
 
 ## 8 待定项
