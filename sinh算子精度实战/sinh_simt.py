@@ -64,6 +64,10 @@ if __name__ == "__main__":
 
     kernel = sinh_kernel(M, N, block_M, block_N, dtype="float32")
 
+    # 打印后端生成的 CCE kernel 源码（SIMT 版：threadIdx.x + expf）
+    print("=" * 60, "CCE source (SIMT)", "=" * 60)
+    print(kernel.get_kernel_source())
+
     x = torch.randn(M, N, dtype=torch.float32, device="npu")
     y = kernel(x)
     ref = torch.sinh(x)

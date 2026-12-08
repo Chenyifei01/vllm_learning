@@ -23,6 +23,7 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 | `sinh_simd.py` | 单 kernel 的显式 SIMD 写法：`T.SimdVF` + `T.simd.vld/vexp/vneg/vsub/vmuls/vsts` |
 | `sinh_simt.py` | 单 kernel 的 SIMT 写法：`T.SimtVF` + `T.Parallel`，就地计算，打印 PASS |
 | `sinh_ordinary.py` | 普通写法：kernel 主体只写 `T.tile.exp/mul/sub`，不出现线程、lane、mask |
+| `run_prof.sh` | 一次性采集 SIMD / SIMT 两版的 CCE 源码 + msopprof 性能数据 |
 | `test_sinh_accuracy.py` | 两篇共用的精度套件：fp64 真值、ULP、分布覆盖、特殊值、padding、反向断言 |
 
 ## 环境
@@ -51,6 +52,52 @@ python test_sinh_accuracy.py
 
 `test_sinh_accuracy.py` 打印 case × variant 的表；末尾对正确实现做正向断言，
 对固定阈值验收做反向断言（必须暴露它判错的地方）。正常退出码为 0。
+
+## CCE 源码与性能采集（可选）
+
+两个单 kernel 样例在 `__main__` 里都加了
+`print(kernel.get_kernel_source())`，直接运行即可看到后端生成的 CCE：
+
+```bash
+python sinh_simd.py   # 打印 SIMD 版 CCE，再跑精度
+python sinh_simt.py   # 打印 SIMT 版 CCE，再跑精度
+```
+
+关键差异在生成的 kernel 里一目了然：
+
+- SIMD 版生成 `__simd_vf__ void main_kernel_simd_vf_0(...)`，函数体是
+  `simd_inst::vlds_norm / vexp / vneg / vsub / vmuls / vsts_norm`，
+  由 `pset(32)` 得到 64 个 fp32 lane；
+- SIMT 版生成 `__simt_vf__ __launch_bounds__(1024) void main_kernel_simt_vf_0(...)`，
+  函数体是 `threadIdx.x` 寻址的 `float2` 读写和标量 `expf`。
+
+性能采集用 `msprof op`（即 msopprof 子命令），kernel 名是 `main_kernel`：
+
+```bash
+msprof op --output=msprof_simd --kernel-name=main_kernel \
+  --aic-metrics=Default,PipeTimeline python sinh_simd.py
+
+msprof op --output=msprof_simt --kernel-name=main_kernel \
+  --aic-metrics=Default,PipeTimeline python sinh_simt.py
+```
+
+`--kernel-name` 必须给：进程里先跑的 `torch.randn` 会下发
+`StatelessRandomNormalV3_*`，不给名字会去采那个 kernel。
+指定 `Default,PipeTimeline` 后，报告在 `msprof_*/OPPROF_*/` 下，
+其中 `PipeUtilization.csv` 是各 pipe 占用，`trace.json` 是 SCALAR / MTE2 /
+VECTOR / MTE3 的 pipe 时间线（MindStudio 里可视化）。
+
+实测（Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz）：
+
+| 版本 | Task Duration | AIV time 均值 | vec 占用 | MTE2 占用 | MTE3 占用 | 标量占用 |
+|---|---|---|---|---|---|---|
+| SIMD | 7.552 us | 6.255 us | 20.5% | 35.8% | 25.2% | 11.0% |
+| SIMT | 8.312 us | 7.276 us | — | — | 4.6% | 47.8% |
+
+两点提醒：msopprof 默认 5 次 warm-up + 1 次采集，机器上有别的任务时会抖动，
+表里的数只用于两版互相对比，不要当绝对性能；SIMT 版的 `aiv_vec_time` 记 0，
+expf 的算力主要落在 SFU（`aiv_vec_sfu_ratio ≈ 17.5%`），看 SIMD/SIMT 的差异
+应以 Task Duration 为准。
 
 ## 核心结论
 
