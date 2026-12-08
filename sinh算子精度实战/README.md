@@ -1,13 +1,14 @@
 # Sinh 算子精度实战（TileLang / Ascend）
 
-以 `sinh(x) = (e^x − e^(-x)) / 2` 为题的**只看精度、不看性能**课程样例。
-比 tanh 少一个除法和一条稳定式分支，但值域无界，因此把两个新问题摆在台面上：
-**上溢窗口**和**近零抵消**。
+以 `sinh(x) = (e^x − e^(-x)) / 2` 为题的课程样例：精度上练
+**上溢窗口**和**近零抵消**，性能上用 msopprof 采集 vector / 搬运各 pipe 的占用。
 
-任务分两级：
+任务组织（实验文档以本节为准）：
 
-- **基础篇**：严格 2D、bf16、手写 SIMD 显式指令（`T.SimdVF` + `T.simd.*`）；
-- **进阶篇**：fp32 + SIMD，以及用 SIMT（`T.SimtVF` + `T.Parallel`）重写。
+- **必做**：fp32、tile 128×256、显式 SIMD（`T.SimdVF` + `T.simd.*`），见 `sinh_simd.py`；
+- **选做**：同样切分下的 SIMT 写法（`T.SimtVF` + `T.Parallel`），见 `sinh_simt.py`。
+
+`sinh_simd_2d.py` / `sinh_advanced.py` 保留了更早的 bf16 与多路线版本，供扩展阅读。
 
 Ascend 后端没有 sinh 硬件指令（`T.sinh` 只有 CUDA 模板），所以所有路线都手写
 fp32 exp 公式，差别只在“谁来做分 lane”。
@@ -17,7 +18,7 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 | 文件 | 说明 |
 |---|---|
 | `Sinh精度实战教程.md` | 主文档：任务书、向量寄存器模型、代码逐段讲、上溢窗口、golden/验收、实测表、练习 |
-| `Sinh算子实验文档.md` | 实验手册：算子公式与规格、所需 API 的签名与语义定义、操作步骤、报告要求 |
+| `Sinh算子实验文档.md` | 实验手册：算子公式与规格、待补全代码、msprof 采集与解读、API 定义、报告要求 |
 | `sinh_simd_2d.py` | 基础篇参考实现：2D、bf16、`T.simd.vcvt/vexp/vneg/vsub/vmuls` |
 | `sinh_advanced.py` | 进阶篇：fp32 + SIMD、bf16/fp32 + SIMT |
 | `sinh_simd.py` | 单 kernel 的显式 SIMD 写法：`T.SimdVF` + `T.simd.vld/vexp/vneg/vsub/vmuls/vsts` |

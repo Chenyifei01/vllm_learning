@@ -1,108 +1,77 @@
-# Sinh 算子精度实验文档
+# Sinh 算子实验文档（SIMD 实现 + msopprof 采集）
 
 | 项 | 内容 |
 |---|---|
-| 实验名称 | 基于 TileLang 的 Ascend Sinh 算子实现与精度分析 |
-| 实验对象 | `sinh(x) = (e^x − e^(-x)) / 2` |
-| 基础篇 | 2D、bf16、显式 SIMD 指令（`T.SimdVF` + `T.simd.*`） |
-| 进阶篇 | fp32 + SIMD、bf16/fp32 + SIMT（`T.SimtVF` + `T.Parallel`） |
-| 关注点 | 数值精度与验收方法，**不涉及性能** |
-| 参考实现 | `sinh_simd_2d.py` / `sinh_advanced.py` |
-| 验收脚本 | `test_sinh_accuracy.py`（退出码 0 为通过） |
+| 实验名称 | 基于 TileLang 的 Ascend Sinh 算子实现与性能采集 |
+| 算子公式 | `sinh(x) = (e^x − e^(-x)) / 2` |
+| 必做内容 | fp32、显式 SIMD 实现（对照 `sinh_simd.py`） |
+| 选做内容 | SIMT 实现与对比（对照 `sinh_simt.py`） |
+| 性能工具 | `msprof op`（msopprof），`Default,PipeTimeline` |
+| 精度验收 | `rtol=1e-5, atol=1e-5`，脚本打印 `PASS` |
 
 ---
 
 ## 一、实验目的
 
-1. 掌握 Ascend 向量编程的两个层次：显式 SIMD 指令与 SIMT 线程模型；
-2. 理解 2048-bit 向量寄存器、lane 数、mask、`vcvt` 的 `part` 分段；
-3. 能够为双曲函数建立正确的误差模型：上溢窗口、近零抵消、特殊值；
-4. 学会写一套能区分“实现错误”和“验收错误”的精度测试。
+1. 理解 `sinh` 的数学定义和逐元素计算特点；
+2. 掌握 Ascend 上显式 SIMD 的写法：UB 搬运、2048-bit 向量寄存器、lane 划分；
+3. 学会用 msopprof 采集算子性能数据，并能读懂、核对、解释这些数据；
+4. （选做）用 SIMT 写同一算子，并解释两种写法的性能差异。
 
 ---
 
-## 二、实验对象：Sinh 算子
+## 二、算子说明
 
-### 2.1 数学公式
+### 2.1 功能
 
-双曲正弦的定义：
+对输入张量逐元素求双曲正弦：
+
+```text
+Y[i, j] = sinh(X[i, j])
+```
+
+纯逐元素映射，元素之间没有依赖，因此一个 tile 内部不需要同步，也不需要归约。
+
+### 2.2 公式
 
 ```text
 sinh(x) = (e^x − e^(-x)) / 2
 ```
 
-本实验实现的就是这个公式的直接求值，不使用任何近似多项式。另有等价形式：
+本实验直接按公式求值，不用多项式近似。Ascend 后端没有 `sinh` 硬件指令
+（`T.sinh` 只有 CUDA 模板），所以必须手写 `exp` 组合。
+
+等价形式（分析上溢时有用）：
 
 ```text
-sinh(x) = (e^x)(1 − e^(-2x)) / 2
+sinh(x) = e^x (1 − e^(-2x)) / 2
 sinh(x) = e^(x − ln2) − e^(−x − ln2)
 ```
 
-后两种形式在实验后两节的上溢分析中会用到。
+### 2.3 实验规格
 
-### 2.2 功能与规格
-
-| 项 | 规格 |
+| 项 | 值 |
 |---|---|
-| 功能 | 对输入张量逐元素求双曲正弦 |
-| 输入 `X` | 2D，形状 `(M, N)`，行主序连续存储，位于 NPU 上 |
-| 输出 `Y` | 形状 `(M, N)`，dtype 与 `X` 相同 |
-| 基础篇 dtype | `bfloat16` |
-| 进阶篇 dtype | `float32`（SIMD / SIMT），以及 SIMT 下的 `bfloat16` |
-| 元素语义 | `Y[i, j] = sinh(X[i, j])`，元素间互不依赖 |
-| 边界要求 | 基础篇列数可任意；内部按 128 列对齐补零后切回原形状 |
+| 输入 `X` | `(1024, 1024)`，`float32`，NPU |
+| 输出 `Y` | 同形状、同 dtype |
+| tile 大小 | `block_M × block_N = 128 × 256` |
+| AI Core 数 | `(1024/128) × (1024/256) = 8 × 4 = 32` |
+| 每核 UB 用量 | `128 × 256 × 4 B = 128 KiB`（单缓冲、就地计算） |
+| 向量寄存器 lane 数 | fp32 每个 2048-bit 寄存器 64 lane |
 
-算子本身是纯逐元素映射，没有归约、没有跨元素依赖，因此：
+### 2.4 数值特点（了解即可）
 
-- 不需要同步原语，`T.SimdVF` 内各 lane 独立；
-- 每行可以独立分配给一个 AI Core（本实验 `T.Kernel(rows)`）；
-- 输出与输入可以共用同一块 UB 区域，但参考实现保持分离以便阅读。
+`sinh` 值域无界，直接按公式算有三个坑：
 
-### 2.3 数学性质
+| 现象 | 说明 |
+|---|---|
+| 上溢窗口 | `e^x` 在 `\|x\| > 88.72` 溢出，但 `sinh(x)` 直到 `89.41` 才溢出；窗口内结果应为有限值 |
+| 近零抵消 | `x → 0` 时 `e^x` 与 `e^(-x)` 相减，绝对误差约 `1e-7`，但 ULP 很大 |
+| `-0` | `e^(-0) − e^(+0) = 0`，符号丢失，输出 `+0` |
 
-| 性质 | 表达式 | 对实现的意义 |
-|---|---|---|
-| 奇函数 | `sinh(−x) = −sinh(x)` | 可只实现半边；也意味着符号错误会成对出现 |
-| 单调递增 | `d/dx sinh(x) = cosh(x) > 0` | 可用单调位模式键做 ULP 距离 |
-| 值域 | `(−∞, +∞)` | 输出**可能上溢**，不同于 tanh |
-| 小量展开 | `sinh(x) = x + x³/6 + O(x⁵)` | `|x| → 0` 时可用多项式绕开抵消 |
-| 大量展开 | `sinh(x) ≈ e^x / 2` | `|x|` 大时结果由 `e^x` 决定 |
-| 零点 | `sinh(0) = 0` | 补零不会污染有效输出；−0 的符号会丢失（见 2.4） |
-
-### 2.4 特殊值与边界
-
-| 输入 | IEEE 754 期望 | 本公式行为 | 是否一致 |
-|---|---|---|---|
-| `NaN` | `NaN` | `e^NaN` 传播为 `NaN` | 是 |
-| `+Inf` | `+Inf` | `inf − 0 = inf` | 是 |
-| `-Inf` | `-Inf` | `0 − inf = -inf` | 是 |
-| `+0` | `+0` | `1 − 1 = +0` | 是 |
-| `-0` | `-0` | `1 − 1 = +0` | **否，符号丢失** |
-
-`-0` 是本公式唯一不满足 IEEE 语义的输入：`e^(-0) = e^(+0) = 1`，相减得到 `+0`。
-实测 `sinh_simd(-0)` 输出位模式为 `0x0000`，即 `+0`。
-注意 ULP 位模式键把 `+0` 和 `-0` 映射到同一个键，所以 ULP 指标**看不到**这个问题，
-只有逐位比较或 `signbit` 检查能发现。
-
-### 2.5 上溢窗口
-
-设输出 dtype 的最大有限值为 `Fmax`：
-
-| dtype | `Fmax` | `e^x` 上溢点 `ln(Fmax)` | `sinh(x)` 上溢点 `ln(2·Fmax)` |
-|---|---|---|---|
-| fp16 | 65504 | 11.09 | 11.78 |
-| fp32 / bf16 | 3.4028e38 | 88.72 | 89.41 |
-
-由此产生三种区间：
-
-```text
-        |x| < 88.72          公式与真值都有限，正常计算
- 88.72 < |x| < 89.41          公式里的 e^x 已溢出，但 sinh(x) 可表示  ← 错误窗口
-        |x| > 89.41           真值本身溢出，正确输出就是 inf
-```
-
-错误窗口内实现输出 `inf`、真值有限，是公式的结构性误差；
-而 `|x| > 89.41` 时输出 `inf` 是**正确**的，验收必须接受。
+本实验输入是 `torch.randn`，`|x|` 基本在 5 以内，不会触发上溢，正常用
+`torch.testing.assert_close(..., rtol=1e-5, atol=1e-5)` 验收即可。
+对特殊值和大输入的分析放入思考题。
 
 ---
 
@@ -112,519 +81,555 @@ sinh(x) = e^(x − ln2) − e^(−x − ln2)
 
 | 项 | 实测值 |
 |---|---|
-| NPU | Ascend 950DT（`Ascend950DT_9574`） |
+| NPU | Ascend 950DT |
 | CANN | 9.3.0 |
 | torch_npu | 2.10.0 |
 | tilelang | 0.1.16+git37d66396 |
-
-运行前确认 `import torch_npu` 与 `import tilelang.ascend.language` 成功。
 
 ### 3.2 文件
 
 | 文件 | 作用 |
 |---|---|
-| `sinh_simd_2d.py` | 基础篇参考实现，入口 `sinh_simd(x)` |
-| `sinh_advanced.py` | 进阶篇，入口 `sinh_simd_fp32(x)`、`sinh_simt(x, dtype, threads)` |
-| `test_sinh_accuracy.py` | 精度套件，四条实现 × 七种分布 + 特殊值 + padding |
+| `sinh_simd.py` | 必做参考实现：fp32 显式 SIMD，单 kernel |
+| `sinh_simt.py` | 选做参考实现：fp32 SIMT，单 kernel |
+| `run_prof.sh` | 一键采集 SIMD / SIMT 两版性能 |
+| `perf_data/` | 已采集好的两份原始数据（CSV + `trace.json`） |
+| `test_sinh_accuracy.py` | 更细的精度套件（可选） |
 | `Sinh精度实战教程.md` | 原理讲解与实测表 |
-| 本文档 | 实验手册：算子定义、API 定义、操作步骤、报告要求 |
+
+以下代码片段均以 `sinh_simd.py`、`sinh_simt.py` 为准；文档里的填空版
+只是把计算区掏空，结构、切分、主机代码与这两个文件完全一致。
 
 ---
 
-## 四、实验内容
+## 四、必做：显式 SIMD 实现
 
-### 4.1 基础篇（必做）
+### 4.1 数据流
 
-实现 `sinh_simd(x)`：
+一个 kernel、四个步骤：
 
-- 输入输出均为 `(M, N)` 的 bf16 张量；
-- 使用 `T.Kernel(M)`，一行一个 AI Core；
-- 使用 `T.SimdVF` + 显式指令完成计算；
-- 列数任意：不是 128 的整数倍时，主机侧补零到 128 的倍数，算完切回原形状。
+```text
+cid ──> (bx, by) ──> T.copy GM→UB ──> T.SimdVF 逐 lane 计算 ──> T.copy UB→GM
+```
 
-关键约束：
+1. `T.Kernel(m_num * n_num)` 给出 32 个 core，`cid` 是一维编号；
+2. `bx = cid // n_num`、`by = cid % n_num` 把编号还原成 tile 坐标；
+3. `T.copy` 把 `128 × 256` 的块搬进 UB；
+4. 在 `T.SimdVF()` 里按 64 个 fp32 一组做 `exp/exp/neg/sub/muls`；
+5. 结果就地写回同一块 UB，再 `T.copy` 回 GM。
 
-1. **必须先在 fp32 中计算**。CANN 9.3 的 `asc_exp`/`asc_neg` 没有 bf16 重载，
-   直接在 bf16 寄存器上调用 `vexp` 会编译失败；
-2. 一个 bf16 寄存器是 128 lane，升宽后变成两个 64 lane 的 fp32 寄存器；
-3. 窄化回 bf16 时用 `part=0/1` 分别写两半，再用 `vadd` 拼成一个 128 lane 寄存器。
+### 4.2 关键点
 
-### 4.2 进阶篇（选做）
+- **必须显式进入 VF**：Ascend 后端要求逐元素循环位于 `T.SimdVF()`（或
+  `T.SimtVF()`）里，否则语义检查报
+  `T.Parallel loop ... must be inside a VF block`；
+- **一个 fp32 寄存器 64 lane**：`block_N = 256`，所以每行分 `chunks = 4` 次；
+- **嵌套循环用 `T.serial`**：保持运行时循环，不在 VF 里展开；
+  `T.unroll` 在分段较多时会撑爆 VF 栈（本仓 bf16 版本出现过 8032 > 6144），
+  本实验统一用 `T.serial`；
+- **就地计算**：单缓冲 128 KiB；如果再开一块同尺寸的 fp32 tile，动态共享内存
+  会超过 262144 字节上限，启动时报 `dynamicShareMemSize is invalid`；
+- **mask 统一用 `m32`**：`T.simd.pset(32)` 表示 32-bit 元素、全 lane 有效，
+  它和 fp32 的 64 lane 是配套的。
 
-1. **fp32 + SIMD**：去掉升宽/窄化，每轮处理 64 个元素；
-2. **SIMT**：用 `T.SimtVF(threads=512)` + `T.Parallel(cols)` 表达同一计算，
-   由编译器把迭代分给线程。
+### 4.3 待补全代码（必做）
 
----
+把下面三个 `...` 换成正确的 SIMD 调用。其余代码不用改。
 
-## 五、需要使用的 API 及其定义
+```python
+import tilelang
+import tilelang.ascend.language as T
 
-以下签名与语义均取自本仓源码，路径相对 tilelang 仓库根目录。
+LANES_FP32 = 64  # 2048-bit / 32-bit
 
-### 5.1 总览
 
-| 分类 | API | 一句话作用 |
+@tilelang.jit(out_idx=[-1])
+def sinh_kernel(M, N, block_M, block_N, dtype="float32"):
+    m_num = M // block_M
+    n_num = N // block_N
+    chunks = block_N // LANES_FP32
+
+    @T.prim_func
+    def main(
+        X: T.Tensor((M, N), dtype),
+        Y: T.Tensor((M, N), dtype),
+    ):
+        with T.Kernel(m_num * n_num) as cid:
+            bx = cid // n_num
+            by = cid % n_num
+
+            # 就地计算：单缓冲 128 KiB
+            x_ub = T.alloc_shared((block_M, block_N), dtype)
+
+            # 1. 搬入当前 tile
+            T.copy(
+                X[
+                    bx * block_M : (bx + 1) * block_M,
+                    by * block_N : (by + 1) * block_N,
+                ],
+                x_ub,
+            )
+
+            # 2. 显式 SIMD：每轮处理 64 个 fp32
+            with T.SimdVF():
+                m32 = T.simd.pset(32)
+
+                for r in T.serial(block_M):
+                    for c in T.serial(chunks):
+                        v = T.simd.vld(x_ub[r, c * LANES_FP32])
+
+                        # TODO 1: ep = e^x
+                        ep = ...
+
+                        # TODO 2: en = e^(-x)
+                        en = ...
+
+                        # TODO 3: out = (ep - en) * 0.5
+                        out = ...
+
+                        T.simd.vsts(x_ub[r, c * LANES_FP32], out, m32)
+
+            # 3. 写回
+            T.copy(
+                x_ub,
+                Y[
+                    bx * block_M : (bx + 1) * block_M,
+                    by * block_N : (by + 1) * block_N,
+                ],
+            )
+
+    return main
+
+
+if __name__ == "__main__":
+    import torch
+    import torch_npu  # noqa: F401
+
+    M, N = 1024, 1024
+    block_M, block_N = 128, 256
+
+    kernel = sinh_kernel(M, N, block_M, block_N, dtype="float32")
+
+    # 打印生成的 CCE，确认计算区变成了 simd_inst::* 指令
+    print(kernel.get_kernel_source())
+
+    x = torch.randn(M, N, dtype=torch.float32, device="npu")
+    y = kernel(x)
+    ref = torch.sinh(x)
+
+    torch.testing.assert_close(y, ref, rtol=1e-5, atol=1e-5)
+    max_abs = (y - ref).abs().max().item()
+    print(f"PASS (rtol=1e-5, atol=1e-5): max_abs={max_abs:.3e}")
+```
+
+提示：
+
+| TODO | 可用 API | 注意 |
 |---|---|---|
-| 程序结构 | `T.prim_func`、`T.Tensor` | 声明 kernel 与张量参数 |
-| 启动 | `T.Kernel` | 1-D AI Core 网格 |
-| 内存 | `T.alloc_shared` | 分配 UB 缓冲区 |
-| 搬运 | `T.copy` | GM ↔ UB 数据搬运 |
-| 循环 | `T.serial` | 串行循环 |
-| SIMD 区域 | `T.SimdVF` | 寄存器级 SIMD 作用域 |
-| SIMD 谓词 | `T.simd.pset` | 生成 lane 掩码 |
-| SIMD 访存 | `T.simd.vld`、`T.simd.vsts` | 向量装载 / 存储 |
-| SIMD 转换 | `T.simd.vcvt` | 升宽 / 窄化 / 舍入 |
-| SIMD 运算 | `T.simd.vexp`、`T.simd.vneg`、`T.simd.vsub`、`T.simd.vadd`、`T.simd.vmuls` | 逐元素数学 |
-| SIMT 区域 | `T.SimtVF` | 线程级作用域 |
-| SIMT 循环 | `T.Parallel` | 把迭代空间映射到线程 |
-| 标量运算 | `T.Cast`、`T.exp` | SIMT 路径的标量公式 |
-| 编译 | `tilelang.compile(..., out_idx=-1)` | 编译成可调用 kernel |
+| 1 | `T.simd.vexp` | 传 `m32` |
+| 2 | `T.simd.vneg` + `T.simd.vexp` | 先取负再求 exp |
+| 3 | `T.simd.vsub` + `T.simd.vmuls` | 除以 2 用乘 0.5 |
 
-### 5.2 程序结构与内存
+### 4.4 运行与验收
 
-#### `T.prim_func`
+```bash
+cd sinh算子精度实战
+python sinh_simd.py
+```
+
+先打印 CCE 源码，再打印：
+
+```text
+PASS (rtol=1e-5, atol=1e-5): shape=(1024, 1024) max_abs=1.9e-06
+```
+
+CCE 里应该能看到 `__simd_vf__` 函数和 `simd_inst::vexp / vneg / vsub / vmuls`，
+`main_kernel` 里是 `asc_copy_gm2ub_align → asc_vf_call/直接调用 → asc_copy_ub2gm_align`。
+
+---
+
+## 五、选做：SIMT 实现
+
+### 5.1 与 SIMD 的对应关系
+
+切分、搬运、就地计算都不变，只换计算区：
+
+| 项 | SIMD（必做） | SIMT（选做） |
+|---|---|---|
+| 作用域 | `T.SimdVF()` | `T.SimtVF(threads=1024)` |
+| 迭代表达 | `T.serial` + 手动 64 lane | `T.Parallel(block_M, block_N)` |
+| 单元素运算 | `T.simd.vexp/vneg/vsub/vmuls` | `T.exp`、`T.Cast`、四则运算 |
+| 生成代码 | `__simd_vf__` + `simd_inst::*` | `__simt_vf__` + `threadIdx.x` + `expf` |
+| 性能归属 | `aiv_vec_vf_ratio` | `aiv_vec_simt_vf_ratio` |
+
+### 5.2 待补全代码（选做）
+
+```python
+# 计算区替换成下面这段；其余与 sinh_simd.py 相同
+with T.SimtVF(threads=1024):
+    for i, j in T.Parallel(block_M, block_N):
+        xf = T.Cast("float32", x_ub[i, j])
+
+        # TODO 4: 用标量公式写回
+        #         sinh(x) = (exp(x) - exp(-x)) * 0.5
+        x_ub[i, j] = ...
+```
+
+提示：`T.exp(-xf)` 可以直接写；结果要 `T.Cast(dtype, ...)` 转回 `float32`
+（本实验 dtype 就是 fp32，转换可省略，但保留更通用）。
+
+### 5.3 运行与验收
+
+```bash
+python sinh_simt.py
+```
+
+同样是 `PASS (rtol=1e-5, atol=1e-5)`。生成的 CCE 里是
+`__simt_vf__ __launch_bounds__(1024)`，函数体按 `threadIdx.x` 访问 `float2`。
+
+---
+
+## 六、性能采集（msopprof）
+
+### 6.1 采集命令
+
+msopprof 是 `msprof` 的 `op` 子命令，`--kernel-name`、`--aic-metrics`
+都是这个子命令的参数：
+
+```bash
+cd sinh算子精度实战
+
+# 必做：SIMD
+msprof op --output=msprof_simd --kernel-name=main_kernel \
+  --aic-metrics=Default,PipeTimeline python sinh_simd.py
+
+# 选做：SIMT
+msprof op --output=msprof_simt --kernel-name=main_kernel \
+  --aic-metrics=Default,PipeTimeline python sinh_simt.py
+```
+
+也可以直接跑 `./run_prof.sh`，它会把两版都采一遍并清空旧目录。
+
+### 6.2 为什么必须给 `--kernel-name`
+
+进程里除了我们的 kernel，还会下发：
+
+- `torch.randn` 的 `StatelessRandomNormalV3_*`，通常是最先执行的；
+- `torch.sinh`、比较、`.item()` 等若干算子。
+
+不给名字，msopprof 会去采进程里第一个匹配的 kernel（通常是 `torch.randn`
+下发的 `StatelessRandomNormalV3_*`），日志里也能看到其它 kernel 被标成
+`skipped: not selected via --kernel-name`。我们的 kernel 名是 `main_kernel`，
+来自生成的 CCE：
+
+```c
+extern "C" __global__ __vector__ void main_kernel(__gm__ float* X, __gm__ float* Y)
+```
+
+它由 `@T.prim_func def main` 决定，两个文件都叫 `main`，所以都是 `main_kernel`。
+
+### 6.3 输出目录与文件
+
+结果在 `<output>/OPPROF_<时间戳>_<随机串>/` 下：
+
+| 文件 | 内容 |
+|---|---|
+| `OpBasicInfo.csv` | kernel 名、Task Duration、Block Dim、频率 |
+| `PipeUtilization.csv` | 每个 block 的 AIV/pipe 忙时间与占比 |
+| `ArithmeticUtilization.csv` | 向量/SIMD-VF/SIMT-VF/SFU 指令占比 |
+| `Memory.csv`、`MemoryUB.csv`、`MemoryL0.csv`、`L2Cache.csv` | 各级存储带宽、指令数、命中率 |
+| `ResourceConflictRatio.csv` | bank 冲突、等待比例 |
+| `trace.json` | SCALAR / MTE2 / VECTOR / MTE3 时间线（MindStudio 可看） |
+| `visualize_data.bin` | MindStudio 导入用 |
+| `dump/` | 设备侧原始数据（每份约 17 MB，读表时用不到） |
+
+### 6.4 指标怎么读
+
+先看 `OpBasicInfo.csv`：`Task Duration` 是整个算子（32 个 block）的墙钟时间，
+`Block Dim` 应为 32。
+
+`PipeUtilization.csv` 每个 block 一行，常用列：
+
+| 列 | 含义 |
+|---|---|
+| `aiv_time(us)` | 该 core 上 AIV 的总执行时间 |
+| `aiv_vec_time(us)` / `aiv_vec_ratio` | vector pipe 忙时间 / 占 `aiv_time` 的比例 |
+| `aiv_scalar_time(us)` / `aiv_scalar_ratio` | 标量 pipe 忙时间 / 比例 |
+| `aiv_mte2_time(us)` / `aiv_mte2_ratio` | GM→UB 搬运（DMA 入）忙时间 / 比例 |
+| `aiv_mte3_time(us)` / `aiv_mte3_ratio` | UB→GM 搬运（DMA 出）忙时间 / 比例 |
+
+注意：各 pipe 是并行工作的，比例是各自忙时间除以 `aiv_time`，**加起来可以超过 100%**，
+不代表冲突。看瓶颈要看谁的比例最高。
+
+`ArithmeticUtilization.csv` 里区分两种向量执行模式：
+
+- `aiv_vec_vf_ratio`：SIMD-VF（`T.SimdVF`）占用；
+- `aiv_vec_simt_vf_ratio`：SIMT-VF（`T.SimtVF`）占用。
+
+**SIMT 不是没有 vector 时间**，它的计算同样占用 vector pipe，只是计在
+`aiv_vec_simt_vf_ratio` 里，而 `aiv_vec_vf_ratio` 为 0；SIMD 版正好相反。
+
+### 6.5 采信前先对账
+
+设备上有别的 NPU 任务时，msopprof 偶发只采到时间线、PMU 计数整组为 0：
+`PipeUtilization.csv` 里除 `aiv_time(us)` 外全是 0，`Memory.csv` 的指令数也是 0，
+但 `trace.json` 里 VECTOR / MTE2 / MTE3 明明有区间长度。
+这种数据 msprof 仍会打印 `All task success`，不能直接填表。
+
+**对账规则**：`PipeUtilization.csv` 的
+`aiv_vec_time / aiv_mte2_time / aiv_mte3_time` 应与 `trace.json` 中
+VECTOR / MTE2 / MTE3 的区间长度基本一致。对不上就作废重跑；
+采集时尽量保证设备上没有其它 NPU 任务。
+
+### 6.6 参考结果
+
+Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz，背靠背各跑一次
+（原始数据见 `perf_data/`）：
+
+| 指标 | SIMD | SIMT |
+|---|---|---|
+| Task Duration | 7.558 us | 10.153 us |
+| AIV time 均值 | 6.000 us | 8.854 us |
+| vec 占用 `aiv_vec_ratio` | 21.4% | 38.4% |
+| 其中 SIMD-VF `aiv_vec_vf_ratio` | 21.4% | 0 |
+| 其中 SIMT-VF `aiv_vec_simt_vf_ratio` | 0 | 38.4% |
+| MTE2 占用 | 35.7% | 27.0% |
+| MTE3 占用 | 25.6% | 16.5% |
+| 标量占用 | 6.6% | 8.1% |
+
+可以观察到的现象：
+
+1. 搬运占比很高（MTE2 + MTE3：SIMD 约 61%，SIMT 约 44%），计算不是唯一瓶颈；
+2. SIMD 的 vector 时间只有 1.28 us，SIMT 是 3.40 us——SIMT 的 `float2`
+   每线程只做 2 lane，`expf` 也不像 `vexp` 一次 64 lane，单位元素代价更高；
+3. 因此 SIMT 版本总时间更长，但它的 vector 占比反而更高。
+
+设备共享时时长有 10% 级抖动，两版的对比看趋势，不要抠单次绝对值。
+
+### 6.7 采集报告要求
+
+提交你自己采集的一份 SIMD 数据（选做再提交 SIMT），包含：
+
+1. 采集命令、`OPPROF_*` 目录名；
+2. `OpBasicInfo.csv` 的 Task Duration、Block Dim；
+3. `PipeUtilization.csv` 各 ratio 的均值（多 block 取平均）；
+4. 一句话结论：当前瓶颈是计算还是搬运；
+5. 对账证据：CSV 的 vec/mte2/mte3 时间与 `trace.json` 对应区间；
+6. （选做）SIMD 与 SIMT 的对比：时长、vec 占用、`vec_vf` / `simt_vf` 归属。
+
+均值可以用 pandas 一行算：
+
+```python
+import pandas as pd
+df = pd.read_csv("msprof_simd/OPPROF_xxx/PipeUtilization.csv")
+print(df[["aiv_time(us)", "aiv_vec_ratio", "aiv_mte2_ratio", "aiv_mte3_ratio"]].mean())
+```
+
+---
+
+## 七、需要使用的 API 及其定义
+
+签名与语义均取自本仓源码（路径相对 tilelang 仓库根目录）。
+
+### 7.1 程序结构与内存
+
+#### `tilelang.jit(out_idx=[-1])`
+
+把 `sinh_kernel(...)` 变成“按参数编译、返回可调用 JITKernel”的函数。
+`out_idx=[-1]` 表示最后一个张量参数 `Y` 由运行时负责分配并作为返回值返回，
+所以调用形式是 `y = kernel(x)`。
+
+#### `T.prim_func` / `T.Tensor`
 
 ```python
 @T.prim_func
-def main(X: T.Tensor((rows, cols), DTYPE), Y: T.Tensor((rows, cols), DTYPE)):
-    ...
+def main(X: T.Tensor((M, N), dtype), Y: T.Tensor((M, N), dtype)): ...
 ```
 
-装饰器，把 Python 函数转换为 TIR `PrimFunc`。函数体在装饰时被记录成 IR，
-因此循环边界、形状都必须是编译期常量（本实验用 `lru_cache` 按形状缓存编译结果）。
-
-#### `T.Tensor(shape, dtype)`
-
-张量参数的缓冲区类型注解。`shape` 为静态形状元组，`dtype` 为元素类型字符串
-（`"bfloat16"`、`"float32"`）。标注后的参数在 kernel 内按缓冲区访问，如 `X[bx, 0:cols]`。
+`T.prim_func` 把 Python 函数记录成 TIR `PrimFunc`，函数体在装饰时求值，
+因此形状、循环边界必须是编译期常量。`T.Tensor(shape, dtype)` 是张量参数注解。
 
 #### `T.Kernel`
 
 ```python
-def Kernel(*blocks, prelude=None) -> KernelLaunchFrame
+def Kernel(*blocks, prelude=None) -> KernelLaunchFrame   # ascend/language/kernel.py
 ```
 
-Ascend 方言的启动接口（`tilelang/ascend/language/kernel.py:138`）。
-
-| 参数 | 含义 |
-|---|---|
-| `*blocks` | 1-D 网格长度，即 AI Core 数；只允许一个维度 |
-| `prelude` | 注入到生成代码前的 AscendC 源码，本实验不用 |
-
-`with T.Kernel(rows) as bx:` 中 `bx` 是 core 索引（`blockIdx.x`）。
-与 CUDA 版不同，这里**没有 `threads=` 参数**：线程域必须由 kernel 体内的
-`T.SimtVF` 或 `T.SimdVF` 显式声明。
+Ascend 方言的启动接口。`*blocks` 只能是 1-D，表示 AI Core 数；
+`with T.Kernel(m_num * n_num) as cid:` 里的 `cid` 是 core 编号。
+**没有 `threads=` 参数**，线程/lane 由 kernel 内的 VF 作用域声明。
 
 #### `T.alloc_shared`
 
 ```python
-def alloc_shared(shape, dtype, scope="shared.dyn") -> Buffer
+def alloc_shared(shape, dtype, scope="shared.dyn") -> Buffer   # ascend/language/allocate.py
 ```
 
-分配 Ascend UB（Unified Buffer）上的缓冲区（`tilelang/ascend/language/allocate.py:16`）。
-返回 `Buffer`，可像数组一样索引，也可作为 `T.copy`、`vld`/`vsts` 的地址来源。
-本实验分配整行的输入、输出各一块。
+在 UB 上分配缓冲区。返回的 `Buffer` 可以像数组一样索引，也可以作为
+`T.copy`、`vld`、`vsts` 的地址来源。本实验只用一块就地缓冲。
 
 #### `T.copy`
 
 ```python
-def copy(src, dst, *, pad_value=None, data_select=False, ...) -> PrimExpr | Stmt
+def copy(src, dst, *, pad_value=None, ...)   # ascend/language/copy_op.py
 ```
 
-区域搬运（`tilelang/ascend/language/copy_op.py:230`）。本实验使用其最基本形式：
+区域搬运，GM↔UB 方向由后端降低为 DMA：
 
 ```python
-T.copy(X[bx, 0:cols], x)   # GM 第 bx 行 → UB
-T.copy(y, Y[bx, 0:cols])   # UB → GM 第 bx 行
+T.copy(X[bx*block_M:(bx+1)*block_M, by*block_N:(by+1)*block_N], x_ub)  # GM → UB
+T.copy(x_ub, Y[...])                                                   # UB → GM
 ```
-
-GM↔UB 方向由 Ascend 后端降低为 DMA。源和目标是整块区域，
-元素数量必须一致；本实验两侧形状相同。
 
 #### `T.serial`
 
 ```python
-def serial(start, stop=None, step=None, *, annotations=None) -> ForFrame
+def serial(start, stop=None, step=None, *, annotations=None)   # language/loop.py
 ```
 
-串行循环（`tilelang/language/loop.py:190`）。与 `T.unroll` 不同，它在运行时循环，
-不会把循环体展开复制。**本实验必须用 `T.serial`**：bf16 每个 chunk 要占用若干
-向量寄存器，展开 16 个 chunk 会触发
-`total stack object size (8032) exceeded vf stack size (6144)`。
+运行时串行循环，不展开循环体。本实验遍历 `block_M` 行和 `chunks` 段。
 
-### 5.3 SIMD 区域与指令
+### 7.2 SIMD 指令
 
 #### `T.SimdVF`
 
 ```python
-def SimdVF(latency=0, lanes=128) -> SimdVFFrame
+def SimdVF(latency=0, lanes=128)   # ascend/language/frame.py
 ```
 
-构造寄存器级 SIMD 作用域（`tilelang/ascend/language/frame.py:182`）。
-`with T.SimdVF():` 内的 `T.simd.*` 调用会直接降低为 CCE 向量指令。
-
-| 参数 | 含义 |
-|---|---|
-| `latency` | 调度器使用的延迟（周期），0 表示用默认模型；本实验用默认 |
-| `lanes` | PTO SIMD 路径的逻辑 lane 数，取 64/128/256；AscendC 降低时忽略该参数，保持物理 2048-bit 寄存器宽度 |
-
-物理寄存器宽度与 lane 数的关系：
-
-| 元素宽度 | lane 数 |
-|---|---|
-| 8 bit | 256 |
-| 16 bit（bf16/fp16） | **128** |
-| 32 bit（fp32/int32） | **64** |
+寄存器级 SIMD 作用域。`with T.SimdVF():` 内的 `T.simd.*` 调用直接降低为
+CCE 向量指令。Ascend 后端要求逐元素计算必须位于 VF 作用域内。
 
 #### `T.simd.pset`
 
 ```python
-def pset(elem_width: int, dist: str = "PAT_ALL")
+def pset(elem_width: int, dist="PAT_ALL")   # ascend/language/simd.py
 ```
 
-生成谓词掩码（`tilelang/ascend/language/simd.py:111`），返回 `boolx256`。
+生成谓词掩码。`elem_width=32` 对应 fp32（64 lane），`dist="PAT_ALL"` 表示
+全 lane 有效。
 
-| 参数 | 含义 |
-|---|---|
-| `elem_width` | 谓词粒度：8/16/32/64 位元素 |
-| `dist` | lane 分布模式，`"PAT_ALL"` 表示全 lane 有效 |
-
-本实验建两个掩码：`m16 = T.simd.pset(16)`（bf16 用）、`m32 = T.simd.pset(32)`（fp32 用），
-并把它们显式传给每条指令。若不传，`mask=None` 会按被操作向量的元素宽度
-自动取全 lane 掩码（同一作用域内复用）。
-
-#### `T.simd.vld`
+#### `T.simd.vld` / `T.simd.vsts`
 
 ```python
 def vld(addr, dist="NORM", *, post_inc=None)
-```
-
-向量装载（`simd.py:324`）。从 UB 地址 `addr` 连续装入一个满寄存器，
-返回该元素类型 × lane 数的向量值。
-
-| 参数 | 含义 |
-|---|---|
-| `addr` | `BufferLoad`（如 `x[c * 128]`）或已包装的 `access_ptr` |
-| `dist` | 数据分布，普通连续装载为 `"NORM"` |
-| `post_inc` | 后自增指针模式，本实验不用 |
-
-对 bf16 缓冲区，`T.simd.vld(x[c * 128])` 返回 `bfloat16x128`；
-对 fp32 缓冲区，`T.simd.vld(x[c * 64])` 返回 `float32x64`。
-访问范围由编译器按 lane 数自动包装为 `access_ptr`。
-
-#### `T.simd.vsts`
-
-```python
 def vsts(addr, src, mask=None, dist="NORM_B32", extent=None)
 ```
 
-向量存储（`simd.py:457`）：把寄存器 `src` 写入 UB 地址 `addr`。
+从 UB 地址连续装入一个满寄存器 / 把一个寄存器写回 UB。
+fp32 缓冲区上 `T.simd.vld(x_ub[r, c * 64])` 返回 `float32x64`；
+写回时显式传 `m32` 保证 64 lane 全部有效。
 
-| 参数 | 含义 |
-|---|---|
-| `mask` | 只写掩码为真的 lane；`None` 时按 `src` 的 dtype 取全 lane 掩码 |
-| `dist` | 存储分布，满寄存器连续存储用默认值即可 |
-| `extent` | 覆盖默认访问跨度，本实验不用 |
-
-本实验中的两次 bf16 半寄存器合并后，用
-`T.simd.vsts(y[c * 128], merged, m16)` 一次写回 128 lane。
-
-#### `T.simd.vcvt`
-
-```python
-def vcvt(src, target_dtype, mask=None, round="ROUND_R", sat=True, part=0,
-         mode="MODE_ZEROING")
-```
-
-向量类型转换（`simd.py:1227`）。
-
-| 参数 | 含义 |
-|---|---|
-| `target_dtype` | 目标元素类型：`"float32"`、`"bfloat16"`、`"float16"`、`"int32"` 等 |
-| `round` | 舍入模式，默认 `"ROUND_R"`（就近舍入、偶数优先） |
-| `sat` | 溢出时是否饱和到目标范围；升宽时该参数无意义 |
-| `part` | 半寄存器 / 四分之一寄存器选择：`0`=`PART_EVEN`（低半），`1`=`PART_ODD`（高半） |
-| `mode` | 未写 lane 的处理：`"MODE_ZEROING"`（默认，置 0）或 `"MODE_MERGING"`（保留旧值） |
-
-本实验的两个方向：
-
-```python
-lo = T.simd.vcvt(v, "float32", m16, part=0)   # 128×bf16 的低 64 个 → 64×fp32
-hi = T.simd.vcvt(v, "float32", m16, part=1)   # 高 64 个 → 64×fp32
-
-y_lo = T.simd.vcvt(out_lo, "bfloat16", m32, part=0)  # 低半写回，高半按 MODE_ZEROING 置 0
-y_hi = T.simd.vcvt(out_hi, "bfloat16", m32, part=1)  # 高半写回，低半为 0
-merged = T.simd.vadd(y_lo, y_hi, m16)                # 0 + x 拼回 128 lane
-```
-
-`MODE_ZEROING` 是合并技巧成立的前提：两半互不覆盖，另一半必为 0。
-
-#### `T.simd.vexp`
+#### `T.simd.vexp` / `T.simd.vneg`
 
 ```python
 def vexp(src, mask=None, mode="MODE_ZEROING", precision=None)
-```
-
-逐元素自然指数 `e^x`（`simd.py:878`），返回与 `src` 同 dtype/lane 的向量。
-
-| 参数 | 含义 |
-|---|---|
-| `precision` | 精度选择：`"ftz_true"`（裸硬件 SFU）、`"ftz_false"`（1 ULP 精度路径）；精确路径仅支持 fp32 |
-
-本实验 `precision=None`，使用硬件默认实现。注意 **bf16 没有重载**，
-`T.simd.vexp` 必须作用在 fp32（或 fp16）向量上。
-
-#### `T.simd.vneg`
-
-```python
 def vneg(src, mask=None, mode="MODE_ZEROING")
 ```
 
-逐元素取负（`simd.py:905`）。本实验用于构造 `e^(-x)`：`vexp(vneg(x))`。
-同样没有 bf16 重载，所以在 fp32 上进行。
+逐元素 `e^x` / 取负，输入输出同 dtype。没有 bf16 重载，本实验用 fp32，
+正好匹配。
 
-#### `T.simd.vsub` / `T.simd.vadd`
+#### `T.simd.vsub` / `T.simd.vmuls`
 
 ```python
 def vsub(src0, src1, mask=None, mode="MODE_ZEROING")
-def vadd(src0, src1, mask=None, mode="MODE_ZEROING")
-```
-
-逐元素减 / 加（`simd.py:641` / `simd.py:572`）。两个操作数必须同 dtype。
-
-- `vsub`：`out = e^x − e^(-x)`；
-- `vadd`：只用于把两个 bf16 半寄存器拼成 128 lane（0 + x = x）。
-
-#### `T.simd.vmuls`
-
-```python
 def vmuls(src, scalar, mask=None, mode="MODE_ZEROING")
 ```
 
-向量乘标量（`simd.py:1480`）。本实验用 `vmuls(diff, 0.5, m32)` 实现除以 2。
-与 `vdiv` 相比没有特殊值陷阱（`0/2` 与 `×0.5` 都正确），也避开了除法精度问题。
+逐元素减 / 乘标量。`vmuls(diff, 0.5, m32)` 实现除以 2，避免除法特殊值问题。
 
-### 5.4 SIMT 区域与标量运算
+### 7.3 SIMT（选做）
 
 #### `T.SimtVF`
 
 ```python
-def SimtVF(threads=128, latency=0) -> SimtVFFrame
+def SimtVF(threads=128, latency=0)   # ascend/language/frame.py
 ```
 
-线程级作用域（`tilelang/ascend/language/frame.py:107`）。
-
-| 参数 | 含义 |
-|---|---|
-| `threads` | 线程数，可以是 `int` 或最多 3 维的 `list/tuple`；缺省维度补 1 |
-| `latency` | 调度延迟，0 用默认模型 |
-
-`with T.SimtVF(threads=512):` 之后，`T.get_thread_binding()` 返回本作用域的线程变量，
-`T.Parallel` 的迭代空间会映射到这些线程上。作用域结束后自动恢复外层上下文。
+线程级作用域，`threads` 可以是整数或最多 3 维的 list/tuple。
+SimtVF 内部用 `T.Parallel` 表达迭代空间。
 
 #### `T.Parallel`
 
 ```python
-def Parallel(*extents, coalesced_width=None, loop_layout=None, annotations=None) -> ForFrame
+def Parallel(*extents, coalesced_width=None, loop_layout=None, annotations=None)
 ```
 
-并行循环（`tilelang/language/loop.py:13`）。在 `T.SimtVF` 内，它把迭代空间
-切分给线程执行。
+把多维迭代空间切给线程；迭代数不是线程数整数倍时，尾段自动谓词化。
+**必须位于 VF 作用域内**，否则报
+`T.Parallel loop ... must be inside a VF block`。
 
-| 参数 | 含义 |
-|---|---|
-| `*extents` | 迭代范围，可多维 |
-| `coalesced_width` | 合并访存宽度提示 |
-| `loop_layout` | 显式指定迭代到线程的映射（`T.Fragment`） |
-
-当迭代数不是线程数的整数倍时，尾段由谓词化处理，**不需要主机侧补零**。
-实测 `(16, 200)`、`threads=512` 时输出与正确舍入逐位一致。
-
-#### `T.Cast`
+#### `T.Cast` / `T.exp`
 
 ```python
 T.Cast(dtype, value)
-```
-
-TIR 标量类型转换（`tilelang/language/tir/ir.py` 中的 `cast`）。SIMT 路径上：
-
-```python
-xf = T.Cast("float32", x[i])                 # 读 bf16，升 fp32
-y[i] = T.Cast(dtype, result)                 # 结果窄化回输出 dtype
-```
-
-按 IEEE 就近偶数舍入，与 `vcvt` 的 `ROUND_R` 一致。
-
-#### `T.exp`
-
-```python
 T.exp(x)
 ```
 
-TIR 自然指数 intrinsic。在 SIMT 作用域内编译为硬件 exp 调用，输入输出同 dtype；
-本实验先 `T.Cast` 到 fp32 再求值。它和 `T.sinh` 不同：`T.sinh` 只有 CUDA 模板，
-Ascend 后端不可用，这正是本题要手写公式的原因。
+TIR 标量类型转换 / 自然指数。SIMT 作用域内 `T.exp` 编译为 `expf`；
+注意 CANN 9.3 的 `expf` 只能从 `simt_vf` 函数调用，纯标量循环编译不过，
+所以必须用 `T.SimtVF` 包住。
 
-### 5.5 编译与调用
-
-```python
-kernel = tilelang.compile(sinh_simd_kernel(rows, cols), out_idx=-1)
-y = kernel(x)
-```
-
-| 参数 | 含义 |
-|---|---|
-| `out_idx=-1` | 把最后一个张量参数作为返回值分配并返回 |
-
-kernel 的形状是静态的，所以主机侧按 `(rows, padded_cols)` 做 `lru_cache`；
-不同形状会触发一次新的编译。
-
----
-
-## 六、API 与参考代码对照
-
-基础篇核心 20 行与 API 的对应关系：
-
-| 代码 | API | 说明 |
-|---|---|---|
-| `with T.Kernel(rows) as bx:` | `T.Kernel` | 一行一个 core |
-| `x = T.alloc_shared((cols,), DTYPE)` | `T.alloc_shared` | UB 行缓冲 |
-| `T.copy(X[bx, 0:cols], x)` | `T.copy` | GM → UB |
-| `with T.SimdVF():` | `T.SimdVF` | 进入寄存器级 SIMD |
-| `m16 = T.simd.pset(16)` | `T.simd.pset` | 128 lane 掩码 |
-| `v = T.simd.vld(x[c * 128])` | `T.simd.vld` | 装入 128×bf16 |
-| `T.simd.vcvt(v, "float32", m16, part=0)` | `T.simd.vcvt` | 低半升 fp32 |
-| `T.simd.vexp(lo, m32)` | `T.simd.vexp` | `e^x` |
-| `T.simd.vneg(lo, m32)` | `T.simd.vneg` | `−x` |
-| `T.simd.vsub(ep, en, m32)` | `T.simd.vsub` | `e^x − e^(-x)` |
-| `T.simd.vmuls(d, 0.5, m32)` | `T.simd.vmuls` | `× 0.5` |
-| `T.simd.vcvt(out, DTYPE, m32, part=0)` | `T.simd.vcvt` | 窄化低半 |
-| `T.simd.vadd(y_lo, y_hi, m16)` | `T.simd.vadd` | 合并两半 |
-| `T.simd.vsts(y[c * 128], merged, m16)` | `T.simd.vsts` | 写回 128×bf16 |
-| `for c in T.serial(chunks)` | `T.serial` | 运行时循环 |
-
-SIMT 路径：
-
-| 代码 | API |
-|---|---|
-| `with T.SimtVF(threads=512):` | `T.SimtVF` |
-| `for i in T.Parallel(cols):` | `T.Parallel` |
-| `T.Cast("float32", x[i])` | `T.Cast` |
-| `T.exp(xf)`、`T.exp(-xf)` | `T.exp` |
-
----
-
-## 七、实验步骤
-
-1. **阅读算子定义**：确认公式、形状、dtype、特殊值（第二、三节）；
-2. **运行参考实现**：
-
-   ```bash
-   cd sinh算子精度实战
-   python sinh_simd_2d.py      # 打印 bit-exact 比例、inf/nan 计数
-   python sinh_advanced.py     # fp32 SIMD 与 SIMT 的 bit-exact 比例
-   ```
-
-3. **独立实现基础篇**：从空文件写 `sinh_simd_kernel` 与主机包装，
-   对照第五节 API 定义；
-4. **接入精度套件**：把 `test_sinh_accuracy.py` 的 `VARIANTS` 换成自己的函数，
-   运行并记录表 A / 表 B / 表 C；
-5. **完成进阶篇**：fp32 SIMD 与 SIMT 各一版，确认 SIMD/SIMT 的 bf16 结果逐位一致；
-6. **分析结果**：解释每个 FAIL 的来源（上溢窗口 / 非有限值 / 固定阈值缺陷），
-   按第九节写报告。
-
----
-
-## 八、精度验证方法
-
-### 8.1 golden
+### 7.4 查看生成源码
 
 ```python
-ref = torch.sinh(x_in.double()).to(x_in.dtype)
+kernel = sinh_kernel(...)
+print(kernel.get_kernel_source())   # tilelang/jit/kernel.py
 ```
 
-两条硬性规则：
-
-1. 用 fp64 真值，不用被测公式自己造 golden；
-2. golden 必须舍入到输出 dtype，否则量化误差会被误算成实现误差。
-
-### 8.2 ULP
-
-把浮点位模式映射成单调整数键，键差即 ULP 距离：
-
-```python
-b   = bits & 0xFFFF
-key = where(sign, 0x8000 - mag, 0x8000 + mag)     # bf16
-```
-
-fp32 用 32 位同理。不要用 `|y−ref| / ulp` 估算，因为 ULP 随指数变化。
-注意 `+0` 与 `-0` 共享同一个键，符号零问题只能靠逐位比较发现。
-
-### 8.3 判据
-
-| 维度 | 判据 | 目的 |
-|---|---|---|
-| 有限值精度 | bf16 `max_ulp <= 1`；fp32 报告数值 | 公式误差、抵消 |
-| 绝对误差 | 安全区 `max_abs <= 1e-3` | 大量级 |
-| 非有限值 | NaN/Inf 与真值逐元素一致 | 上溢、特殊值 |
-| 分布覆盖 | 安全区 + 上溢窗口 + 近零 + 边界 | 定义域漏洞 |
-
-固定阈值 `atol=rtol=1e-3 + 0.1% 放行` 不能单独使用，原因有三：
-
-1. `inf − inf = NaN`，双方都是 `inf` 的正确结果会被判失败；
-2. 近零处 `1e-3` 的绝对容差等价于 100% 以上相对误差；
-3. 绝对误差不随量级缩放，`1e38` 附近 1 个 ULP 就是 `1e31`。
+`get_kernel_source()` 返回后端的 CCE 源码，SIMD 版是 `__simd_vf__`，
+SIMT 版是 `__simt_vf__`，可以对照检查自己的写法。
 
 ---
 
-## 九、实验报告要求
+## 八、实验步骤
 
-1. 实现代码（基础篇 + 进阶篇）与运行命令；
-2. 表 A（case × variant 的 max_abs / max_ulp / 0-ULP 占比 / 非有限值不符）；
-3. 解释以下现象，每条不少于 100 字：
-   - bf16 输出在 `U(-3,3)` 上 0 ULP，而 fp32 输出有数千 ULP；
-   - 近零用例 `max_abs ≈ 6e-8` 但 `max_ulp` 上万；
-   - `edges` 用例固定阈值判 FAIL，但其中大部分差异是正确行为；
-   - `-0` 输入得到 `+0` 输出，而 ULP 指标没有报警。
-4. 至少一份改进实现及前后对比（任选：`e^(x−ln2)`、
-   近零 Taylor 分支、正确的非有限值判据）。
+1. **理解算子**：读第二节，确认公式、形状、dtype、数值特点；
+2. **跑参考实现**：`python sinh_simd.py`，确认打印 `PASS` 和 CCE；
+3. **完成填空**：按第四节补全三个 TODO（先别看参考文件），跑通 `PASS`；
+4. **采集性能**：按第六节执行 `msprof op`，找到 `OPPROF_*` 目录；
+5. **对账并解读**：CSV 与 `trace.json` 对账，填第 6.7 节的表；
+6. **选做 SIMT**：补全第五节的 TODO，跑通并再采一份数据，做两版对比；
+7. **写报告**：按 6.7 节和第 6.6 节的观察点组织结论。
 
 ---
 
-## 十、常见错误与排查
+## 九、常见错误与排查
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `no matching function for call to 'asc_exp'` | 在 bf16 寄存器上调用 `vexp`/`vneg` | 先 `vcvt` 到 fp32 |
-| `total stack object size exceeded vf stack size` | 用 `T.unroll` 展开了 16 个 chunk | 改 `T.serial` |
-| 高位 64 个结果全 0 | 窄化后只写回了一个 `part` | 两个 `part` 都写，再 `vadd` 合并 |
-| 输出形状变宽 | 主机侧忘记切回 `out[:, :cols]` | 补零后必须切片并 `contiguous()` |
-| golden 看似差 2e-3 | 和未舍入的 fp64 真值比较 | golden 舍入到输出 dtype |
-| 测试把正确实现判失败 | 固定阈值无法处理 `inf` | 非有限值单独判类型 |
-| 形状不是 128 倍数时结果错位 | 未补零 | 用 `sinh(0)=0` 补零，或改用 SIMT |
+| `T.Parallel loop ... must be inside a VF block` | 逐元素循环没放进 `T.SimdVF`/`T.SimtVF` | 用 VF 作用域包住 |
+| `no matching function for call to 'expf'` | 在 VF 外用标量循环调 `T.exp` | 改用 `T.SimtVF` |
+| `dynamicShareMemSize is invalid ... 262144` | UB 超限 | 用单缓冲就地计算，或减小 tile |
+| `total stack object size exceeded vf stack size` | 用 `T.unroll` 展开 chunk | 改 `T.serial` |
+| 结果只有低 64 个元素对 | 只处理了一个 chunk | `chunks = block_N // 64` 要循环完整 |
+| `msprof: unrecognized option` | 用了顶层 `msprof` 而不是子命令 | 用 `msprof op ...` |
+| 采到的不是 `main_kernel` | 没给 `--kernel-name` | 加 `--kernel-name=main_kernel` |
+| CSV 除 `aiv_time` 外全 0 | 设备被占用，PMU 没采到 | 与 `trace.json` 对账，作废重跑 |
+| 精度 `assert_close` 失败 | 公式写错或 mask 用错 | 对照 4.3 提示检查三个 TODO |
 
 ---
 
-## 十一、思考题
+## 十、思考题
 
-1. 计算 fp16 输入时 `sinh` 的上溢窗口，并与 fp32/bf16 对照；
-2. 把公式改成 `e^(x−ln2) − e^(−x−ln2)`，证明错误窗口右移到 89.41，并解释为何不能再右移；
-3. 设计一个近零分支（`|x| < 2^-7` 时用 `x + x³/6`），估计 ULP 改善量；
-4. 写一版判据，使 `x = 100`（双方 inf）判 pass、`x = 88.8`（窗口内）判 fail；
-5. 解释为什么 `T.SimdVF` 内要用 `T.serial` 而不是 `T.unroll` 遍历 chunk；
-6. 把 `threads` 改为 128 / 1024，验证结果不变，并观察 `T.Parallel` 的映射变化；
-7. 为 `-0` 输入补一个修复（例如 `vsel` 保留符号），并写对应的位级测试；
-8. 把实现推广到任意形状（含非 128 倍数），比较补零、掩码、尾块三种方案。
+1. SIMT 版的 vector 时间为什么比 SIMD 版长？从 lane 宽度和 `expf` 的实现解释。
+2. 两版的 MTE2/MTE3 占比都很高，有哪些办法降低搬运开销？
+3. 如果 `block_N` 不是 64 的整数倍，当前写法会出什么问题？如何改？
+4. 为什么 msopprof 默认要 5 次 warm-up？去掉会怎样？
+5. （进阶）输入改用 `U(-100, 100)`，观察 `sinh_simd` 在
+   `88.72 < |x| < 89.41` 的结果，解释与真值的差异。
+6. （进阶）说明为什么 `-0` 输入会得到 `+0`，设计一个位级测试。
 
 ---
 
-## 十二、参考资料
+## 十一、参考资料
 
-- `tilelang/ascend/language/simd.py` —— 全部 SIMD 指令的前端定义；
+- `tilelang/ascend/language/simd.py` —— SIMD 指令前端定义；
 - `tilelang/ascend/language/frame.py` —— `SimdVF` / `SimtVF` 作用域；
 - `tilelang/ascend/language/kernel.py` —— Ascend `T.Kernel` 语义；
 - `tilelang/ascend/language/copy_op.py`、`allocate.py` —— 搬运与 UB 分配；
+- `tilelang/jit/kernel.py` —— `get_kernel_source()`；
 - `examples/ascend/example_vecadd.py` —— 同一算子的 SIMD / SIMT 两种写法；
-- `examples/ascend/flashmla/quantization.py` —— `vcvt` 的 `part` 分段与 `vadd` 合并实例；
-- `tilelang/language/tir/ir.py`、`tilelang/language/tir/op.py` —— `T.exp`、`T.Cast`、`T.sinh` 的 TIR 定义；
-- IEEE 754-2019 —— 舍入、ULP、特殊值语义。
+- CANN 文档《msProf 工具》—— `msprof op`、`--aic-metrics`、各 CSV 字段；
+- `perf_data/` —— 本实验已采集的两份原始性能数据与对账说明。
