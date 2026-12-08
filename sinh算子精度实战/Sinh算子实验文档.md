@@ -4,8 +4,9 @@
 |---|---|
 | 实验名称 | 基于 TileLang 的 Ascend Sinh 算子实现与性能采集 |
 | 算子公式 | `sinh(x) = (e^x − e^(-x)) / 2` |
-| 必做内容 | fp32、显式 SIMD 实现（对照 `sinh_simd.py`） |
-| 选做内容 | SIMT 实现与对比（对照 `sinh_simt.py`） |
+| 必做内容 | fp32、显式 SIMD 实现（补全 `sinh_exercise.py`） |
+| 选做内容 | SIMT 实现与对比（同一文件 `--mode simt`） |
+| 拓展内容 | 多版本 UB + `T.Pipelined` 流水线优化 |
 | 性能工具 | `msprof op`（msopprof），`Default,PipeTimeline` |
 | 精度验收 | `rtol=1e-5, atol=1e-5`，脚本打印 `PASS` |
 
@@ -86,19 +87,20 @@ sinh(x) = e^(x − ln2) − e^(−x − ln2)
 | torch_npu | 2.10.0 |
 | tilelang | 0.1.16+git37d66396 |
 
-### 3.2 文件
+### 3.2 学员文件
+
+本实验只改一个文件：
 
 | 文件 | 作用 |
 |---|---|
-| `sinh_simd.py` | 必做参考实现：fp32 显式 SIMD，单 kernel |
-| `sinh_simt.py` | 选做参考实现：fp32 SIMT，单 kernel |
-| `run_prof.sh` | 一键采集 SIMD / SIMT 两版性能 |
-| `perf_data/` | 已采集好的两份原始数据（CSV + `trace.json`） |
-| `test_sinh_accuracy.py` | 更细的精度套件（可选） |
-| `Sinh精度实战教程.md` | 原理讲解与实测表 |
+| `sinh_exercise.py` | 填空练习：TODO 1~3 必做，TODO 4 选做；同一切分、同一套主机验收 |
 
-以下代码片段均以 `sinh_simd.py`、`sinh_simt.py` 为准；文档里的填空版
-只是把计算区掏空，结构、切分、主机代码与这两个文件完全一致。
+文件里已经写好切分、`T.copy` 搬运、CCE 打印和 `PASS` 验收，学员只需要把
+计算区的三个 `...` 换成正确的 SIMD 表达式；选做再补第四个 `...`，
+用 `--mode simt` 运行。
+
+下面的代码片段以 `sinh_exercise.py` 为准；为了讲清结构，偶尔会展开成
+与文件等价的完整写法。
 
 ---
 
@@ -134,7 +136,9 @@ cid ──> (bx, by) ──> T.copy GM→UB ──> T.SimdVF 逐 lane 计算 ─
 
 ### 4.3 待补全代码（必做）
 
-把下面三个 `...` 换成正确的 SIMD 调用。其余代码不用改。
+打开 `sinh_exercise.py`，把三个 `...` 换成正确的 SIMD 调用，其余代码不用改。
+文件里用 `--mode` 在 SIMD / SIMT 两个分支之间切换，下面只展开 SIMD 分支，
+等价于完整文件：
 
 ```python
 import tilelang
@@ -234,14 +238,16 @@ if __name__ == "__main__":
 
 ```bash
 cd sinh算子精度实战
-python sinh_simd.py
+python sinh_exercise.py --mode simd
 ```
 
 先打印 CCE 源码，再打印：
 
 ```text
-PASS (rtol=1e-5, atol=1e-5): shape=(1024, 1024) max_abs=1.9e-06
+PASS (rtol=1e-5, atol=1e-5): mode=simd shape=(1024, 1024) max_abs=3.815e-06
 ```
+
+`max_abs` 随每次 `torch.randn` 的输入略有变化，只要 `PASS` 即可。
 
 CCE 里应该能看到 `__simd_vf__` 函数和 `simd_inst::vexp / vneg / vsub / vmuls`，
 `main_kernel` 里是 `asc_copy_gm2ub_align → asc_vf_call/直接调用 → asc_copy_ub2gm_align`。
@@ -264,8 +270,11 @@ CCE 里应该能看到 `__simd_vf__` 函数和 `simd_inst::vexp / vneg / vsub / 
 
 ### 5.2 待补全代码（选做）
 
+在同一个 `sinh_exercise.py` 里，把计算区切到 SIMT 分支（`--mode simt`），
+再补全 TODO 4。切分、搬运、验收与必做部分完全相同：
+
 ```python
-# 计算区替换成下面这段；其余与 sinh_simd.py 相同
+# 计算区替换成下面这段；其余与必做部分相同
 with T.SimtVF(threads=1024):
     for i, j in T.Parallel(block_M, block_N):
         xf = T.Cast("float32", x_ub[i, j])
@@ -281,7 +290,7 @@ with T.SimtVF(threads=1024):
 ### 5.3 运行与验收
 
 ```bash
-python sinh_simt.py
+python sinh_exercise.py --mode simt
 ```
 
 同样是 `PASS (rtol=1e-5, atol=1e-5)`。生成的 CCE 里是
@@ -301,14 +310,16 @@ cd sinh算子精度实战
 
 # 必做：SIMD
 msprof op --output=msprof_simd --kernel-name=main_kernel \
-  --aic-metrics=Default,PipeTimeline python sinh_simd.py
+  --aic-metrics=Default,PipeTimeline python sinh_exercise.py --mode simd
 
 # 选做：SIMT
 msprof op --output=msprof_simt --kernel-name=main_kernel \
-  --aic-metrics=Default,PipeTimeline python sinh_simt.py
+  --aic-metrics=Default,PipeTimeline python sinh_exercise.py --mode simt
 ```
 
-也可以直接跑 `./run_prof.sh`，它会把两版都采一遍并清空旧目录。
+`msprof op` 后面的 `python …` 整条命令会原样执行，参数可以照常带。
+每次采集都会在输出目录下新建一个 `OPPROF_<时间戳>_<随机串>/`，
+同一个输出目录采多次时要按时间戳认准最新的一份，不要拿错旧数据。
 
 ### 6.2 为什么必须给 `--kernel-name`
 
@@ -383,7 +394,9 @@ VECTOR / MTE2 / MTE3 的区间长度基本一致。对不上就作废重跑；
 
 ### 6.6 参考结果
 
-Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz，背靠背各跑一次
+下面是一组参考实测值，用来对照你自己的采集结果；补全后的
+`sinh_exercise.py` 与它结构相同，数字应在同一量级，不必逐位相同。
+条件：Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz，背靠背各跑一次
 （原始数据见 `perf_data/`）：
 
 | 指标 | SIMD | SIMT |
@@ -427,11 +440,96 @@ print(df[["aiv_time(us)", "aiv_vec_ratio", "aiv_mte2_ratio", "aiv_mte3_ratio"]].
 
 ---
 
-## 七、需要使用的 API 及其定义
+## 七、拓展：多版本 UB 与流水线优化（选学）
+
+必做版每个 core 一次处理 `128 × 256`：GM→UB、计算、UB→GM 三步在时间线上
+基本串行，AIV 时间约 6.0 us。这一节把整块切成子块，用 TileLang 的流水线
+原语让“搬下一块 / 算当前块 / 搬上一块”重叠。
+
+### 7.1 关键 API
+
+```python
+def Pipelined(start, stop=None, step=None, num_stages=0, ...)   # language/loop.py
+def annotate_buffer_versions(versions: dict)                    # ascend/language/annotations.py
+```
+
+- `T.Pipelined(steps, num_stages=N)`：把循环体拆成 N 级流水，后端自动插入
+  MTE2 / VECTOR / MTE3 之间的事件同步；
+- `T.annotate_buffer_versions({x_ub: N})`：给 `x_ub` 分配 N 份（多版本），
+  流水相邻阶段读写不同副本；生成的 CCE 里能看到按 `(s & 1) * 偏移` 取版本。
+
+### 7.2 改法
+
+只改切分，计算区与必做版完全相同（代码见 `sinh_simd_pipelined.py`）：
+
+```python
+x_ub = T.alloc_shared((sub_M, block_N), dtype)
+T.annotate_buffer_versions({x_ub: num_stages})
+
+for s in T.Pipelined(steps, num_stages=num_stages):
+    row0 = bx * block_M + s * sub_M
+    col0 = by * block_N
+
+    T.copy(X[row0 : row0 + sub_M, col0 : col0 + block_N], x_ub)
+
+    with T.SimdVF():
+        ...  # vld/vexp/vneg/vsub/vmuls/vsts，同必做版
+
+    T.copy(x_ub, Y[row0 : row0 + sub_M, col0 : col0 + block_N])
+```
+
+### 7.3 参数与 UB 约束
+
+| 参数 | 含义 | 本实验取值 |
+|---|---|---|
+| `sub_M` | 每个子块的行数，`steps = block_M // sub_M` | 64（2 步） |
+| `num_stages` | UB 版本数，也就是流水级数 | 2 |
+| UB 用量 | `sub_M × block_N × 4 B × num_stages` | `64×256×4×2 = 128 KiB` |
+
+两个方向的约束：
+
+- **子块太大放不下**：`128×256` 一份就是 128 KiB，两份 256 KiB 会超过 UB
+  上限，启动时报 `dynamicShareMemSize is invalid`；
+- **子块太小 DMA 效率下降**：每次搬运的数据量变小，MTE2 时间反而上升
+  （见下表 32×256 两行），流水带来的收益被抵消。
+
+### 7.4 实测对比
+
+同一台 Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz；每组背靠背
+采两到三次，表中为单次代表值（时间单位 us）：
+
+| 指标 | 必做版 `128×256`（单缓冲） | 流水版 `64×256`×2 | `32×256`×2 | `32×256`×4 |
+|---|---|---|---|---|
+| Task Duration | 7.558 | 5.900 / 6.645 | 6.930 | 6.706 |
+| AIV time 均值 | 6.000 | 4.880 / 4.957 | 5.697 | 5.208 |
+| vec 时间 | 1.281 | 1.320 | 1.458 | 1.547 |
+| MTE2 时间 | 2.140 | 2.321 / 2.371 | 3.055 | 3.243 |
+| MTE3 时间 | 1.538 | 1.514 / 1.468 | 1.433 | 1.391 |
+
+`64×256`、2 级流水在 trace 里能看到明确重叠：第 0 块的 MTE2 尚未结束时
+第 0 块的 VECTOR 已经开始，随后第 0 块的 MTE3 与第 1 块的 MTE2 / VECTOR
+交叠。AIV 时间从约 6.0 us 降到约 4.9 us。
+
+`32×256` 子块并没有把 AIV 时间压得更低（4 级流水仍有 5.2 us），MTE2 反而
+从 2.1 us 涨到 3.0~3.2 us，整算子时长回落，所以 **64×256 / 2 级**是本实验的
+折中点。设备共享时时长有 10% 级抖动，比较时以 AIV 时间和 trace 重叠关系
+为主，不要抠单次 Task Duration。
+
+### 7.5 动手
+
+1. 运行 `python sinh_simd_pipelined.py`，确认 PASS；
+2. 用 `--sub-m 32 --num-stages 2` / `--num-stages 4` 和 `--sub-m 64 --num-stages 2`
+   各采一份 msprof，填一张自己的对比表；
+3. 解释为什么继续减小 `sub_M` 不再划算；如果把 `num_stages` 加到 3，估算
+   UB 用量并说明是否可行。
+
+---
+
+## 八、需要使用的 API 及其定义
 
 签名与语义均取自本仓源码（路径相对 tilelang 仓库根目录）。
 
-### 7.1 程序结构与内存
+### 8.1 程序结构与内存
 
 #### `tilelang.jit(out_idx=[-1])`
 
@@ -489,7 +587,7 @@ def serial(start, stop=None, step=None, *, annotations=None)   # language/loop.p
 
 运行时串行循环，不展开循环体。本实验遍历 `block_M` 行和 `chunks` 段。
 
-### 7.2 SIMD 指令
+### 8.2 SIMD 指令
 
 #### `T.SimdVF`
 
@@ -539,7 +637,7 @@ def vmuls(src, scalar, mask=None, mode="MODE_ZEROING")
 
 逐元素减 / 乘标量。`vmuls(diff, 0.5, m32)` 实现除以 2，避免除法特殊值问题。
 
-### 7.3 SIMT（选做）
+### 8.3 SIMT（选做）
 
 #### `T.SimtVF`
 
@@ -571,7 +669,7 @@ TIR 标量类型转换 / 自然指数。SIMT 作用域内 `T.exp` 编译为 `exp
 注意 CANN 9.3 的 `expf` 只能从 `simt_vf` 函数调用，纯标量循环编译不过，
 所以必须用 `T.SimtVF` 包住。
 
-### 7.4 查看生成源码
+### 8.4 查看生成源码
 
 ```python
 kernel = sinh_kernel(...)
@@ -583,19 +681,23 @@ SIMT 版是 `__simt_vf__`，可以对照检查自己的写法。
 
 ---
 
-## 八、实验步骤
+## 九、实验步骤
 
 1. **理解算子**：读第二节，确认公式、形状、dtype、数值特点；
-2. **跑参考实现**：`python sinh_simd.py`，确认打印 `PASS` 和 CCE；
-3. **完成填空**：按第四节补全三个 TODO（先别看参考文件），跑通 `PASS`；
+2. **读代码结构**：打开 `sinh_exercise.py`，对照第四节看懂切分、`T.copy`
+   和 VF 作用域，确认三个 TODO 的位置；
+3. **完成填空**：补全三个 TODO，`python sinh_exercise.py --mode simd`
+   跑通 `PASS` 并检查 CCE；
 4. **采集性能**：按第六节执行 `msprof op`，找到 `OPPROF_*` 目录；
 5. **对账并解读**：CSV 与 `trace.json` 对账，填第 6.7 节的表；
-6. **选做 SIMT**：补全第五节的 TODO，跑通并再采一份数据，做两版对比；
-7. **写报告**：按 6.7 节和第 6.6 节的观察点组织结论。
+6. **选做 SIMT**：补全第五节的 TODO，用 `--mode simt` 跑通并再采一份数据，
+   做两版对比；
+7. **拓展流水线**：按第七节运行 `sinh_simd_pipelined.py`，比较参数组合；
+8. **写报告**：按 6.7 节和第 6.6 节的观察点组织结论。
 
 ---
 
-## 九、常见错误与排查
+## 十、常见错误与排查
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
@@ -611,25 +713,30 @@ SIMT 版是 `__simt_vf__`，可以对照检查自己的写法。
 
 ---
 
-## 十、思考题
+## 十一、思考题
 
 1. SIMT 版的 vector 时间为什么比 SIMD 版长？从 lane 宽度和 `expf` 的实现解释。
-2. 两版的 MTE2/MTE3 占比都很高，有哪些办法降低搬运开销？
+2. 两版的 MTE2/MTE3 占比都很高，有哪些办法降低搬运开销？（可参考第七节）
 3. 如果 `block_N` 不是 64 的整数倍，当前写法会出什么问题？如何改？
 4. 为什么 msopprof 默认要 5 次 warm-up？去掉会怎样？
-5. （进阶）输入改用 `U(-100, 100)`，观察 `sinh_simd` 在
+5. （进阶）输入改用 `U(-100, 100)`，观察 `sinh_exercise.py` 在
    `88.72 < |x| < 89.41` 的结果，解释与真值的差异。
 6. （进阶）说明为什么 `-0` 输入会得到 `+0`，设计一个位级测试。
+7. （拓展）第七节里 `64×256×2` 与 `32×256×4` 的 AIV 时间相差不大，
+   为什么前者整算子更快？从 DMA 事务粒度和 UB 容量两方面解释。
 
 ---
 
-## 十一、参考资料
+## 十二、参考资料
 
 - `tilelang/ascend/language/simd.py` —— SIMD 指令前端定义；
 - `tilelang/ascend/language/frame.py` —— `SimdVF` / `SimtVF` 作用域；
 - `tilelang/ascend/language/kernel.py` —— Ascend `T.Kernel` 语义；
 - `tilelang/ascend/language/copy_op.py`、`allocate.py` —— 搬运与 UB 分配；
+- `tilelang/ascend/language/annotations.py` —— `annotate_buffer_versions`；
+- `tilelang/language/loop.py` —— `T.Pipelined`；
 - `tilelang/jit/kernel.py` —— `get_kernel_source()`；
-- `examples/ascend/example_vecadd.py` —— 同一算子的 SIMD / SIMT 两种写法；
+- `examples/ascend/example_vecadd.py` —— 带流水线的 SIMD / SIMT 写法；
+- `sinh_simd_pipelined.py` —— 第七节的流水线优化版完整代码；
 - CANN 文档《msProf 工具》—— `msprof op`、`--aic-metrics`、各 CSV 字段；
 - `perf_data/` —— 本实验已采集的两份原始性能数据与对账说明。

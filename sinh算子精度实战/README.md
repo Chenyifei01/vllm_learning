@@ -5,8 +5,10 @@
 
 任务组织（实验文档以本节为准）：
 
-- **必做**：fp32、tile 128×256、显式 SIMD（`T.SimdVF` + `T.simd.*`），见 `sinh_simd.py`；
-- **选做**：同样切分下的 SIMT 写法（`T.SimtVF` + `T.Parallel`），见 `sinh_simt.py`。
+- **学员入口**：`sinh_exercise.py`（填空，TODO 1~3 必做、TODO 4 选做）；
+- **必做**：fp32、tile 128×256、显式 SIMD（`T.SimdVF` + `T.simd.*`），参考实现见 `sinh_simd.py`；
+- **选做**：同样切分下的 SIMT 写法（`T.SimtVF` + `T.Parallel`），见 `sinh_simt.py`；
+- **拓展**：多版本 UB + `T.Pipelined` 流水线，见 `sinh_simd_pipelined.py`。
 
 `sinh_simd_2d.py` / `sinh_advanced.py` 保留了更早的 bf16 与多路线版本，供扩展阅读。
 
@@ -23,6 +25,8 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 | `sinh_advanced.py` | 进阶篇：fp32 + SIMD、bf16/fp32 + SIMT |
 | `sinh_simd.py` | 单 kernel 的显式 SIMD 写法：`T.SimdVF` + `T.simd.vld/vexp/vneg/vsub/vmuls/vsts` |
 | `sinh_simt.py` | 单 kernel 的 SIMT 写法：`T.SimtVF` + `T.Parallel`，就地计算，打印 PASS |
+| `sinh_exercise.py` | 学员填空文件：`--mode simd` 必做 TODO 1~3，`--mode simt` 选做 TODO 4 |
+| `sinh_simd_pipelined.py` | 拓展：子块 + 多版本 UB + `T.Pipelined`，可调 `--sub-m/--num-stages` |
 | `sinh_ordinary.py` | 普通写法：kernel 主体只写 `T.tile.exp/mul/sub`，不出现线程、lane、mask |
 | `run_prof.sh` | 一次性采集 SIMD / SIMT 两版的 CCE 源码 + msopprof 性能数据 |
 | `perf_data/` | 两份干净的 msopprof 原始采集（CSV + trace.json），附对账说明 |
@@ -43,12 +47,19 @@ python sinh_simd_2d.py
 # 2) 进阶篇：fp32 SIMD 与 SIMT 两条路径
 python sinh_advanced.py
 
-# 3) 单文件对比：SIMD / SIMT / 普通 tile 写法（均为 rtol=atol=1e-5，打印 PASS）
+# 3) 学员填空：`sinh_exercise.py` 里把 `...` 换成表达式后运行
+python sinh_exercise.py --mode simd   # 必做
+python sinh_exercise.py --mode simt   # 选做
+
+# 4) 拓展：流水线优化版（子块 64×256、2 级流水为默认）
+python sinh_simd_pipelined.py --sub-m 64 --num-stages 2
+
+# 5) 单文件对比：SIMD / SIMT / 普通 tile 写法（均为 rtol=atol=1e-5，打印 PASS）
 python sinh_simd.py
 python sinh_simt.py
 python sinh_ordinary.py
 
-# 4) 完整精度报告（4 条实现 × 7 种分布，约 2 分钟）
+# 6) 完整精度报告（4 条实现 × 7 种分布，约 2 分钟）
 python test_sinh_accuracy.py
 ```
 
@@ -63,6 +74,7 @@ python test_sinh_accuracy.py
 ```bash
 python sinh_simd.py   # 打印 SIMD 版 CCE，再跑精度
 python sinh_simt.py   # 打印 SIMT 版 CCE，再跑精度
+python sinh_exercise.py --mode simd   # 学员补全后同样打印 CCE
 ```
 
 关键差异在生成的 kernel 里一目了然：
@@ -77,10 +89,13 @@ python sinh_simt.py   # 打印 SIMT 版 CCE，再跑精度
 
 ```bash
 msprof op --output=msprof_simd --kernel-name=main_kernel \
-  --aic-metrics=Default,PipeTimeline python sinh_simd.py
+  --aic-metrics=Default,PipeTimeline python sinh_exercise.py --mode simd
 
 msprof op --output=msprof_simt --kernel-name=main_kernel \
-  --aic-metrics=Default,PipeTimeline python sinh_simt.py
+  --aic-metrics=Default,PipeTimeline python sinh_exercise.py --mode simt
+
+msprof op --output=msprof_pipe --kernel-name=main_kernel \
+  --aic-metrics=Default,PipeTimeline python sinh_simd_pipelined.py --sub-m 64 --num-stages 2
 ```
 
 `--kernel-name` 必须给：进程里先跑的 `torch.randn` 会下发
@@ -108,6 +123,12 @@ SIMT 版**不是**没有 vector 时间：它的计算同样由 vector pipe 承�
 SIMT 的 vector 占用反而更高：`float2` 运算按每线程 2 lane 执行，`expf` 也不像
 `vexp` 那样一次 64 lane，指令效率更低，这是它总时长更长的原因之一。
 设备共享时时长有 10% 级抖动，两版对比看趋势，不要抠单次绝对值。
+
+**拓展：流水线版**（`sinh_simd_pipelined.py`，子块 64×256、2 级流水）把每个
+core 的 128×256 整块切成两个子块，用 `T.Pipelined` + `annotate_buffer_versions`
+让搬入 / 计算 / 搬出重叠：AIV 时间 6.0 us → 约 4.9 us，Task Duration
+7.5~7.9 us → 5.9~6.6 us。子块继续减小到 32×256 反而变慢——每次 DMA 的数据量
+变小，MTE2 从 2.1 us 涨到 3.0~3.2 us。参数取舍见实验文档第七节。
 
 **采信前先对账**：同一个 OPPROF 目录里，`PipeUtilization.csv` 的
 `aiv_vec_time / aiv_mte2_time / aiv_mte3_time` 应与 `trace.json` 中
