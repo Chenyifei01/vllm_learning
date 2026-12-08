@@ -20,6 +20,7 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 | `Sinh算子实验文档.md` | 实验手册：算子公式与规格、所需 API 的签名与语义定义、操作步骤、报告要求 |
 | `sinh_simd_2d.py` | 基础篇参考实现：2D、bf16、`T.simd.vcvt/vexp/vneg/vsub/vmuls` |
 | `sinh_advanced.py` | 进阶篇：fp32 + SIMD、bf16/fp32 + SIMT |
+| `sinh_simd.py` | 单 kernel 的显式 SIMD 写法：`T.SimdVF` + `T.simd.vld/vexp/vneg/vsub/vmuls/vsts` |
 | `sinh_simt.py` | 单 kernel 的 SIMT 写法：`T.SimtVF` + `T.Parallel`，就地计算，打印 PASS |
 | `sinh_ordinary.py` | 普通写法：kernel 主体只写 `T.tile.exp/mul/sub`，不出现线程、lane、mask |
 | `test_sinh_accuracy.py` | 两篇共用的精度套件：fp64 真值、ULP、分布覆盖、特殊值、padding、反向断言 |
@@ -39,7 +40,8 @@ python sinh_simd_2d.py
 # 2) 进阶篇：fp32 SIMD 与 SIMT 两条路径
 python sinh_advanced.py
 
-# 3) 单文件对比：SIMT 写法 / 普通 tile 写法（均为 rtol=atol=1e-5，打印 PASS）
+# 3) 单文件对比：SIMD / SIMT / 普通 tile 写法（均为 rtol=atol=1e-5，打印 PASS）
+python sinh_simd.py
 python sinh_simt.py
 python sinh_ordinary.py
 
