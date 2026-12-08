@@ -1,0 +1,57 @@
+# Sinh 算子精度实战（TileLang / Ascend）
+
+以 `sinh(x) = (e^x − e^(-x)) / 2` 为题的**只看精度、不看性能**课程样例。
+比 tanh 少一个除法和一条稳定式分支，但值域无界，因此把两个新问题摆在台面上：
+**上溢窗口**和**近零抵消**。
+
+任务分两级：
+
+- **基础篇**：严格 2D、bf16、手写 SIMD 显式指令（`T.SimdVF` + `T.simd.*`）；
+- **进阶篇**：fp32 + SIMD，以及用 SIMT（`T.SimtVF` + `T.Parallel`）重写。
+
+Ascend 后端没有 sinh 硬件指令（`T.sinh` 只有 CUDA 模板），所以所有路线都手写
+fp32 exp 公式，差别只在“谁来做分 lane”。
+
+## 目录
+
+| 文件 | 说明 |
+|---|---|
+| `Sinh精度实战教程.md` | 主文档：任务书、向量寄存器模型、代码逐段讲、上溢窗口、golden/验收、实测表、练习 |
+| `sinh_simd_2d.py` | 基础篇参考实现：2D、bf16、`T.simd.vcvt/vexp/vneg/vsub/vmuls` |
+| `sinh_advanced.py` | 进阶篇：fp32 + SIMD、bf16/fp32 + SIMT |
+| `test_sinh_accuracy.py` | 两篇共用的精度套件：fp64 真值、ULP、分布覆盖、特殊值、padding、反向断言 |
+
+## 环境
+
+- Ascend NPU（实测 Ascend 950DT），CANN 9.3.0，`torch_npu` 可用；
+- 已安装 tilelang（能 `import tilelang.ascend.language`）；
+- 在**本目录下**运行。
+
+## 快速开始
+
+```bash
+# 1) 基础篇：原始测试形态 [8,2048]、U(-3,3)
+python sinh_simd_2d.py
+
+# 2) 进阶篇：fp32 SIMD 与 SIMT 两条路径
+python sinh_advanced.py
+
+# 3) 完整精度报告（4 条实现 × 7 种分布，约 2 分钟）
+python test_sinh_accuracy.py
+```
+
+`test_sinh_accuracy.py` 打印 case × variant 的表；末尾对正确实现做正向断言，
+对固定阈值验收做反向断言（必须暴露它判错的地方）。正常退出码为 0。
+
+## 核心结论
+
+1. **定义域内 bf16 是精确的**：`U(-3,3)`、`U(-1,1)` 上 0 ULP，
+   `normal(0,1)` 最多 1 ULP；SIMD 与 SIMT 逐位相同。
+2. **上溢窗口是唯一的结构性错误**：`88.72 < |x| < 89.41` 时 `e^x` 先溢出，
+   而 `sinh(x)` 仍可表示；`U(-100,100)` 上 bf16 有 315 个、fp32 有 436 个不符。
+   换 `e^(x−ln2)` 只能把阈值推到 89.41，再往后结果本身就该是 `inf`。
+3. **近零抵消让 ULP 失去意义**：绝对误差只有 ~1e-7，但 `x → 0` 时
+   bf16 ULP 上万、fp32 ULP 达 8.6e8；固定 `1e-3` 阈值对此完全放行。
+4. **固定阈值验收连正确结果都判失败**：`sinh(100)` 双方都是 `inf`，
+   但 `inf − inf = NaN`，任何 atol/rtol 比较都过不了。
+   正确的做法是把非有限值从算术比较里拿出来，单独判类型。

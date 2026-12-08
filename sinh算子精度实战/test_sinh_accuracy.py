@@ -1,15 +1,14 @@
-"""Tanh 精度测试：基础篇（SIMD/bf16）与进阶篇（fp32、SIMT）共用一套口径。
+"""Sinh 精度测试：基础篇（SIMD/bf16）与进阶篇（fp32、SIMT）共用一套口径。
 
-与原始 AscendC 工程 AclNNInvocation/scripts/verify_result.py 的区别：
+与固定阈值验收（例如原始工程的 1e-3）相比，这里：
 
-1. golden 用 CPU 上的 float64 tanh，再正确舍入到输出 dtype，而不是在低精度上
-   重跑同一个 exp 公式；
+1. golden 用 CPU 上的 float64 sinh，再正确舍入到输出 dtype；
 2. 指标同时给绝对误差、输出 dtype 的 ULP 距离、非有限值差异；
-3. 分布覆盖 |x| > 11、|x| > 88、近零、边界，以及 NaN/±Inf 特殊值；
-4. 既有“正确实现必须全绿”的正向断言，也有“错误实现必须暴露问题”的反向断言。
+3. 分布覆盖 |x| > 88 的上溢窗口、近零、边界，以及 NaN/±Inf 特殊值；
+4. 既有“正确实现必须全绿”的正向断言，也有“错误行为必须复现”的反向断言。
 
 运行：
-    python test_tanh_accuracy.py
+    python test_sinh_accuracy.py
 
 正常退出码为 0。
 """
@@ -18,12 +17,12 @@ import numpy as np
 import torch
 import torch_npu  # noqa: F401  (注册 npu 设备)
 
-from tanh_advanced import tanh_simd_fp32, tanh_simt
-from tanh_simd_2d import tanh_simd
+from sinh_advanced import sinh_simd_fp32, sinh_simt
+from sinh_simd_2d import sinh_simd
 
 ROWS, COLS = 128, 512
 N = ROWS * COLS
-LOSS = 1e-3  # 原始 verify_result.py 的容忍度
+LOSS = 1e-3  # 常见的固定阈值验收
 
 
 # ---------------------------------------------------------------------------
@@ -34,9 +33,9 @@ def build_cases():
     base = np.array(
         [
             0.0, -0.0, 1e-8, -1e-8, 1e-4, -1e-4, 0.1, -0.1,
-            1.0, -1.0, 10.0, -10.0, 11.0, -11.0, 20.0, -20.0,
-            80.0, -80.0, 88.0, -88.0, 89.0, -89.0, 100.0, -100.0,
-            1000.0, -1000.0, 65504.0, -65504.0,
+            1.0, -1.0, 10.0, -10.0, 20.0, -20.0, 80.0, -80.0,
+            88.0, -88.0, 88.7, -88.7, 88.8, -88.8, 89.0, -89.0,
+            100.0, -100.0, 1000.0, -1000.0, 65504.0, -65504.0,
         ],
         dtype=np.float32,
     )
@@ -77,7 +76,7 @@ def ulp_distance(y_t, ref_t, nbits):
 
 
 def accept_1e3(y, golden, loss=LOSS):
-    """逐行复刻 verify_result.py 的 atol/rtol + 0.1% 放行逻辑（用 float64 比较）。"""
+    """atol/rtol + 0.1% 放行的固定阈值逻辑（用 float64 比较）。"""
     y = y.astype(np.float64)
     golden = golden.astype(np.float64)
     result = np.abs(y - golden)
@@ -103,39 +102,36 @@ def metrics(y_t, ref_t):
     max_ulp = int(ulp_finite.max()) if ulp_finite.numel() else 0
     exact = float((ulp_finite == 0).double().mean()) if ulp_finite.numel() else 1.0
 
-    nonfinite_bad = int(
-        (torch.isnan(y_t) != torch.isnan(ref_t)).sum()
-        + (torch.isinf(y_t) != torch.isinf(ref_t)).sum()
-    )
+    with np.errstate(invalid="ignore"):
+        inf_mismatch = int(np.sum((~np.isinf(y64)) & np.isinf(ref64))
+                           + np.sum(np.isinf(y64) & (~np.isinf(ref64)) & (~np.isnan(ref64))))
+        nan_mismatch = int(np.sum(np.isnan(y64) != np.isnan(ref64)))
     return {
         "max_abs": max_abs,
         "max_ulp": max_ulp,
         "exact": exact,
-        "nonfinite_bad": nonfinite_bad,
+        "nonfinite_bad": inf_mismatch + nan_mismatch,
         "accept": accept_1e3(y64, ref64),
-        "nan": int(torch.isnan(y_t).sum()),
+        "inf": int(np.isinf(y64).sum()),
+        "nan": int(np.isnan(y64).sum()),
     }
 
 
 def run_variant(fn, x_np, in_dtype):
     xin = torch.from_numpy(x_np).to(in_dtype)
     y = fn(xin.npu()).cpu()
-    ref = torch.tanh(xin.double()).to(in_dtype)
-    return metrics(y, ref)
+    ref = torch.sinh(xin.double()).to(in_dtype)
+    return metrics(y, ref), y
 
 
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 VARIANTS = [
-    ("simd/bf16/exp", lambda t: tanh_simd(t, "exp"), torch.bfloat16, 16),
-    ("simd/bf16/stable", lambda t: tanh_simd(t, "stable"), torch.bfloat16, 16),
-    ("simd/fp32/exp", lambda t: tanh_simd_fp32(t, "exp"), torch.float32, 32),
-    ("simd/fp32/stable", lambda t: tanh_simd_fp32(t, "stable"), torch.float32, 32),
-    ("simt/bf16/exp", lambda t: tanh_simt(t, "bfloat16", "exp"), torch.bfloat16, 16),
-    ("simt/bf16/tanh", lambda t: tanh_simt(t, "bfloat16", "tanh"), torch.bfloat16, 16),
-    ("simt/fp32/exp", lambda t: tanh_simt(t, "float32", "exp"), torch.float32, 32),
-    ("simt/fp32/tanh", lambda t: tanh_simt(t, "float32", "tanh"), torch.float32, 32),
+    ("simd/bf16", lambda t: sinh_simd(t), torch.bfloat16),
+    ("simd/fp32", lambda t: sinh_simd_fp32(t), torch.float32),
+    ("simt/bf16", lambda t: sinh_simt(t, "bfloat16"), torch.bfloat16),
+    ("simt/fp32", lambda t: sinh_simt(t, "float32"), torch.float32),
 ]
 
 
@@ -145,22 +141,22 @@ def main():
     results = {}
 
     print("## 表 A：各实现 vs fp64 真值（正确舍入到输出 dtype）\n")
-    print("| case | variant | max_abs | max_ulp | 0-ULP 占比 | 非有限值不符 | 原始 1e-3 验收 | NaN |")
-    print("|------|---------|---------|---------|------------|--------------|----------------|-----|")
+    print("| case | variant | max_abs | max_ulp | 0-ULP 占比 | 非有限值不符 | 固定 1e-3 | inf | nan |")
+    print("|------|---------|---------|---------|------------|--------------|-----------|-----|-----|")
     for name, x_np in cases.items():
-        for vname, fn, in_dtype, nbits in VARIANTS:
-            m = run_variant(fn, x_np, in_dtype)
+        for vname, fn, in_dtype in VARIANTS:
+            m, _ = run_variant(fn, x_np, in_dtype)
             results[(name, vname)] = m
             print(
                 f"| {name} | {vname} | {m['max_abs']:.3e} | {m['max_ulp']} | "
                 f"{m['exact'] * 100:.1f}% | {m['nonfinite_bad']} | "
-                f"{'pass' if m['accept'] else 'FAIL'} | {m['nan']} |"
+                f"{'pass' if m['accept'] else 'FAIL'} | {m['inf']} | {m['nan']} |"
             )
 
     print("\n## 表 B：近零处的“绝对误差小、ULP 误差大”\n")
     print("| variant | max_abs | max_ulp | 0-ULP 占比 |")
     print("|---------|---------|---------|------------|")
-    for vname, _, _, _ in VARIANTS:
+    for vname, _, _ in VARIANTS:
         m = results[("near0 1e-8..1e-2", vname)]
         print(f"| {vname} | {m['max_abs']:.3e} | {m['max_ulp']} | {m['exact'] * 100:.1f}% |")
 
@@ -168,66 +164,71 @@ def main():
     special_np = np.resize(
         np.array([np.nan, np.inf, -np.inf], dtype=np.float32), (ROWS, COLS)
     )
-    special = {}
-    for vname, fn, in_dtype, nbits in VARIANTS:
-        xin = torch.from_numpy(special_np).to(in_dtype)
-        y = fn(xin.npu()).cpu()
-        special[vname] = y
     print("\n## 表 C：特殊值（NaN / +Inf / -Inf）\n")
-    print("| variant | tanh(NaN)=NaN | tanh(+Inf)=+1 | tanh(-Inf)=-1 |")
-    print("|---------|---------------|---------------|----------------|")
-    for vname, y in special.items():
-        flat = y.float().flatten()
-        nan_ok = bool(torch.isnan(flat)[0::3].all())
-        pos_ok = bool((flat[1::3] == 1).all())
-        neg_ok = bool((flat[2::3] == -1).all())
+    print("| variant | sinh(NaN)=NaN | sinh(+Inf)=+Inf | sinh(-Inf)=-Inf |")
+    print("|---------|---------------|-----------------|-----------------|")
+    for vname, fn, in_dtype in VARIANTS:
+        xin = torch.from_numpy(special_np).to(in_dtype)
+        y = fn(xin.npu()).cpu().float().flatten()
+        nan_ok = bool(torch.isnan(y)[0::3].all())
+        pos_ok = bool(torch.isposinf(y)[1::3].all())
+        neg_ok = bool(torch.isneginf(y)[2::3].all())
         print(f"| {vname} | {nan_ok} | {pos_ok} | {neg_ok} |")
-        if ("stable" in vname or "tanh" in vname) and not (nan_ok and pos_ok and neg_ok):
+        if not (nan_ok and pos_ok and neg_ok):
             failures.append(f"{vname}: 特殊值语义错误")
 
-    # ---- 正向断言：稳定实现必须全范围可靠 ----
-    robust = ("simd/bf16/stable", "simt/bf16/tanh", "simt/fp32/tanh")
-    for vname in robust:
-        for cname in cases:
+    # 固定阈值验收的一个结构性缺陷：结果正确（双方都是 inf）也会被判失败，
+    # 因为 inf - inf = NaN，任何 atol/rtol 比较都过不了。
+    inf_self_ok = accept_1e3(np.array([np.inf]), np.array([np.inf]))
+    print(f"\n- 固定 1e-3 对“双方都是 inf”的正确结果判定：{'pass' if inf_self_ok else 'FAIL'}")
+    if inf_self_ok:
+        failures.append("固定 1e-3 竟然接受了 inf vs inf，判定逻辑与预期不符")
+
+    # ---- 正向断言：定义域内必须精确 ----
+    safe_cases = ("orig U(-3,3)", "U(-1,1)", "normal(0,1)")
+    for vname, _, in_dtype in VARIANTS:
+        for cname in safe_cases:
             m = results[(cname, vname)]
-            if m["nonfinite_bad"] != 0:
-                failures.append(f"{vname}/{cname}: 非有限值不符 {m['nonfinite_bad']} 个")
+            if in_dtype == torch.bfloat16 and m["max_ulp"] > 1:
+                failures.append(f"{vname}/{cname}: max_ulp={m['max_ulp']} > 1")
             if m["max_abs"] > 1e-3:
                 failures.append(f"{vname}/{cname}: max_abs={m['max_abs']:.3e} > 1e-3")
-            # 近零处任何非硬件 tanh 都有抵消；edges 里也含 1e-8 这类小值，只卡绝对误差。
-            if cname not in ("near0 1e-8..1e-2", "edges") and m["max_ulp"] > 2:
-                failures.append(f"{vname}/{cname}: max_ulp={m['max_ulp']} > 2")
+            if m["nonfinite_bad"] != 0:
+                failures.append(f"{vname}/{cname}: 非有限值不符 {m['nonfinite_bad']} 个")
 
-    # bf16 硬件 tanh 在全部有限样本上应 bit-exact
-    for cname in cases:
-        m = results[(cname, "simt/bf16/tanh")]
-        if cname != "near0 1e-8..1e-2" and m["max_ulp"] > 0:
-            failures.append(f"simt/bf16/tanh/{cname}: 非零 ULP {m['max_ulp']}")
-
-    # ---- 反向断言：exp 公式必须按预期暴露定义域问题 ----
-    for vname in ("simd/bf16/exp", "simd/fp32/exp", "simt/bf16/exp", "simt/fp32/exp"):
-        if results[("U(-100,100)", vname)]["nan"] == 0:
-            failures.append(f"{vname}: U(-100,100) 上没有出现 NaN，与 exp 上溢预期不符")
-        if results[("logmag 1e-4..1e4", vname)]["nan"] == 0:
-            failures.append(f"{vname}: logmag 用例没有出现 NaN，与 exp 上溢预期不符")
-    for vname in ("simd/bf16/stable", "simd/fp32/stable"):
+    # ---- 反向断言：上溢窗口与近零抵消必须被测试看到 ----
+    for vname, _, _ in VARIANTS:
+        # sinh(x) 在 |x| ∈ (88.72, 89.41) 内真实值有限，但 e^x 已经上溢。
+        if results[("edges", vname)]["inf"] == 0:
+            failures.append(f"{vname}: edges 上没有出现上溢窗口（应有 ±88.8/±89）")
         if results[("near0 1e-8..1e-2", vname)]["max_ulp"] < 100:
             failures.append(f"{vname}: 近零处没有暴露抵消误差，测试可能失效")
+        if results[("near0 1e-8..1e-2", vname)]["max_abs"] > 1e-6:
+            failures.append(f"{vname}: 近零处绝对误差异常")
+
+    # ---- SIMD 与 SIMT 数值一致性 ----
+    x_np = cases["U(-1,1)"]
+    _, y_simd = run_variant(lambda t: sinh_simd(t), x_np, torch.bfloat16)
+    _, y_simt = run_variant(lambda t: sinh_simt(t, "bfloat16"), x_np, torch.bfloat16)
+    same = bool((y_simd.view(torch.int16) == y_simt.view(torch.int16)).all())
+    print(f"\n- SIMD vs SIMT（bf16, U(-1,1)）：逐位相同 = {same}")
+    if not same:
+        failures.append("SIMD 与 SIMT 的 bf16 结果不一致")
 
     # ---- padding / 形状 ----
     rng = np.random.default_rng(1)
     xp_np = rng.uniform(-1, 1, (64, 200)).astype(np.float32)  # 200 不是 128 的倍数
     xp = torch.from_numpy(xp_np).to(torch.bfloat16)
-    yp = tanh_simd(xp.npu(), "stable").cpu()
-    ref = torch.tanh(xp.double()).to(torch.bfloat16)
+    yp = sinh_simd(xp.npu()).cpu()
+    ref = torch.sinh(xp.double()).to(torch.bfloat16)
     ulp = ulp_distance(yp, ref, 16)
-    print(f"\n- padding：shape {tuple(xp.shape)} → 输出 {tuple(yp.shape)}，max_ulp={int(ulp.max())}")
-    if tuple(yp.shape) != tuple(xp.shape) or int(ulp.max()) > 2:
+    print(f"- padding：shape {tuple(xp.shape)} → 输出 {tuple(yp.shape)}，max_ulp={int(ulp.max())}")
+    if tuple(yp.shape) != tuple(xp.shape) or int(ulp.max()) > 1:
         failures.append("padding 路径结果不正确")
 
     for bad in (torch.zeros(16, dtype=torch.bfloat16), torch.zeros(2, 3, 4, dtype=torch.bfloat16)):
         try:
-            tanh_simd(bad.npu())
+            sinh_simd(bad.npu())
         except (ValueError, TypeError):
             pass
         else:
@@ -238,10 +239,11 @@ def main():
         for f in failures:
             print(f"- FAIL: {f}")
         raise SystemExit(1)
-    print("- 基础篇 simd/bf16：exp 公式在 |x| < 88.7 内与正确舍入一致；稳定式全范围无 NaN。")
-    print("- 进阶 fp32：输出尾数变多，硬件 tanh 与正确舍入差 <= 2 ULP；exp 公式同样有 88.7 上溢。")
-    print("- 近零区：exp/stable 的绝对误差只有 ~1e-7，但 bf16 ULP 可达数千；硬件 tanh 为 0 ULP。")
-    print("- 原始 1e-3 验收在 bf16 输出上小于 1 ULP，既挡不住近零相对误差，也会误伤正确实现。")
+    print("- 定义域内（|x| < 88.7）：bf16 输出与正确舍入逐位一致，SIMD/SIMT 结果相同。")
+    print("- 上溢窗口：|x| ∈ (88.72, 89.41) 时 e^x 已溢出，而 sinh(x) 仍可表示。")
+    print("- 近零区：绝对误差 ~1e-7，但相对误差（ULP）达上万；固定 1e-3 完全兜住。")
+    print("- 特殊值：sinh(NaN)=NaN、sinh(±Inf)=±Inf，exp 公式天然正确。")
+    print("- 固定阈值验收连“双方都是 inf”的正确溢出都判失败（inf - inf = NaN）。")
 
 
 if __name__ == "__main__":
