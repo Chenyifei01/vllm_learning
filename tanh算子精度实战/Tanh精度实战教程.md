@@ -1,448 +1,454 @@
-# Tanh 精度实战：从 AscendC 到 TileLang
+# Tanh 精度实战：SIMD 基础篇与 fp32 / SIMT 进阶篇
 
-> 一个 fp16 tanh 算子，四种算法路径，一组真值测试。
-> 主题不是“跑多快”，而是：**同一份公式，在不同精度下会错成什么样；以及 1e-3 的验收为什么挡不住它。**
+> 一个常见的逐元素算子，两级任务：
+> **基础篇**——2D 形状、bf16、手写 SIMD 指令；
+> **进阶篇**——fp32，以及用 SIMT 线程模型重写。
+> 主题不是跑多快，而是：**同一份公式，在不同 dtype 和不同编程模型下会错成什么样，
+> 以及一个固定的 1e-3 阈值为什么既可能太严、又可能太松。**
 
-> **来源**：原始 AscendC 工程 `/home/y00936642/TanhCustom`；本目录的 `tanh_tilelang.py`
-> 是它的 TileLang 移植，`test_tanh_accuracy.py` 是配套精度测试。
 > 实测环境：Ascend 950DT（`Ascend950DT_9574`）、CANN 9.3.0、torch_npu 2.10.0、
-> tilelang 0.1.16+git37d66396。
+> tilelang 0.1.16+git37d66396。原始 AscendC 算子位于 `/home/y00936642/TanhCustom`。
 
----
-
-## 一、为什么拿 tanh 讲精度
-
-tanh 是 GELU、注意力门控、各种 gating 里最常见的饱和函数。它有两个特点，使它成为
-“精度测试”的天然样本：
-
-1. **值域有界、动态范围大**。输出永远在 `(-1, 1)`，但输入从 `1e-8` 到 `1e4` 都可能出现；
-2. **公式里有 exp 和减法**。fp16 的指数范围只有 `±65504`，`exp(x)` 在 `x > 11.09` 就溢出；
-   分子 `e^x − e^-x` 在 `|x|` 很小时又是两个接近的数相减，会抵消。
-
-用一句话概括这个算子：**输入范围决定了公式能不能用，输出精度决定了验收怎么写**。
-
-原始算子的契约很明确（`op_host/tanh_custom.cpp`）：
-
-| 项 | 值 |
+| 文件 | 定位 |
 |---|---|
-| 输入 | `x`, fp16, ND |
-| 输出 | `y`, fp16, 与输入同 shape |
-| 计算精度 | 内部升 fp32 |
-| 平台 | ascend910b / ascend950 |
+| `tanh_simd_2d.py` | 基础篇参考实现：2D、bf16、`T.SimdVF` + `T.simd.*` 显式指令 |
+| `tanh_advanced.py` | 进阶篇：fp32 + SIMD、bf16/fp32 + SIMT（可用硬件 `T.tanh`） |
+| `test_tanh_accuracy.py` | 两篇共用的一套精度指标与断言 |
 
 ---
 
-## 二、原始 AscendC 实现拆解
+## 一、任务书
 
-### 2.1 Tiling
+### 1.1 基础篇（必做）
 
-`op_host/tanh_custom.cpp` 固定 `BLOCK_DIM = 8`、`TILE_NUM = 8`，把总长度按核数均分：
+实现 `Y = tanh(X)`：
 
-```cpp
-this->blockLength = totalLength / AscendC::GetBlockNum();
-this->tileNum = tileNum;
-this->tileLength = this->blockLength / tileNum / BUFFER_NUM;   // BUFFER_NUM = 2
-```
+| 项 | 要求 |
+|---|---|
+| 形状 | 严格 2D：`X` 为 `(M, N)`，输出同形 |
+| dtype | bf16 输入、bf16 输出 |
+| 编程模型 | SIMD 显式指令：`with T.SimdVF():` + `T.simd.vld/vcvt/vexp/vdiv/vsts` |
+| 计算精度 | 不限制，但不能改变输入输出 dtype |
+| 验收 | 见第五节；参考实现必须通过 `test_tanh_accuracy.py` |
 
-每个核负责 `blockLength` 个元素，再切成 `tileNum × 2` 份，双缓冲流水搬运。
-原始测试形状是 `[8, 2048] = 16384` 个元素，于是每核 2048 个，每个 buffer 只有 128 个。
+不允许使用 `T.SimtVF`、`T.Parallel` 或 `T.tanh`——这些属于进阶篇。
 
-### 2.2 计算
+### 1.2 进阶篇（选做）
 
-`op_kernel/tanh_custom.cpp` 的核心只有几行：
+1. **fp32**：输入输出换成 fp32，重复基础篇的验收；
+2. **SIMT**：用 `T.SimtVF(threads)` + `T.Parallel` 重写，允许使用硬件 `T.tanh`。
 
-```cpp
-// tanh(x) = (exp(x) - exp(-x)) / (exp(x) + exp(-x))
-Cast(xF, xLocal, CAST_NONE, tileLength);      // fp16 -> fp32
-Exp(ePos, xF, tileLength);                    // e^x
-Muls(xF, xF, -1.0f, tileLength);              // -x
-Exp(eNeg, xF, tileLength);                    // e^-x
-Add(xF, ePos, eNeg, tileLength);              // 分母
-Sub(ePos, ePos, eNeg, tileLength);            // 分子
-Div(ePos, ePos, xF, tileLength);              // fp32 结果
-Cast(yLocal, ePos, CAST_RINT, tileLength);    // fp32 -> fp16，就近舍入
-```
+两个方向可以组合：fp32+SIMD、bf16+SIMT、fp32+SIMT 都在 `tanh_advanced.py` 里。
 
-代码里有一条很关键的注释：
+### 1.3 为什么偏偏卡这三件事
 
-> tanh 的计算在 fp32 下进行，保证 fp16 输入下的精度（fp16 直接做 exp 差分会因抵消损失精度）
-
-这一步是对的：fp16 直接算确实不行。但它只解决了一半问题——**升到 fp32 之后，exp 仍然会溢出**，
-只是阈值从 11.09 推到了 88.72。而原始测试分布是 `U(-3, 3)`，永远碰不到这条边界。
+- **2D**：真实算子的自然形状。`M` 映射到 AI Core，`N` 映射到行内向量分块，
+  两级并行都很清楚；
+- **bf16**：LLM 里最常见的激活 dtype。它和 fp16 的指数范围、尾数宽度都不同，
+  精度结论不能照搬；
+- **SIMD 显式指令**：逼学生理解 2048-bit 向量寄存器、lane 数、mask、
+  `part` 选择这些底层事实。理解了这些，再切到 SIMT 只是换一种“谁来做分 lane”的表达。
 
 ---
 
-## 三、移植到 TileLang
+## 二、先理解向量寄存器
 
-### 3.1 结构映射
+Ascend 的一条向量指令作用于一个 **2048-bit** 的向量寄存器：
 
-| AscendC | TileLang | 说明 |
+| dtype | 每寄存器 lane 数 | 说明 |
 |---|---|---|
-| `SetBlockDim(8)` | `T.Kernel(8)` | 每个 AI Core 一个 block |
-| `TQue` + `BUFFER_NUM=2` | `T.annotate_buffer_versions({x: 2, y: 2})` | 输入/输出各开两份缓冲 |
-| `T.Pipelined` 不在原工程里 | `T.Pipelined(iterations, num_stages=2)` | 搬运与计算重叠 |
-| `DataCopy` | `T.copy` | 整块搬运 |
-| `Cast` | `T.Cast` | 实测按就近舍入（对应 `CAST_RINT`） |
-| `Exp/Add/Sub/Div/Muls` | `T.exp` 等 | 逐元素向量指令 |
-| `__aicore__` 手写线程 | `T.SimtVF(threads=512)` + `T.Parallel` | 线程绑定交给编译器 |
+| bf16 / fp16 | 2048 / 16 = **128** | 16 位一个元素 |
+| fp32 | 2048 / 32 = **64** | 32 位一个元素 |
 
-核心 kernel（节选自 `tanh_tilelang.py`）：
+这带来基础篇最核心的一步：**bf16 数据要拆成两个 fp32 寄存器来算**。
+
+```text
+        bf16 寄存器（128 lane）
+        ┌───────────────────────┐
+        vcvt(part=0)   vcvt(part=1)
+        ↓                       ↓
+  fp32 寄存器 (64 lane)   fp32 寄存器 (64 lane)
+        ↓                       ↓
+   算 exp/div             算 exp/div
+        ↓                       ↓
+        vcvt(→bf16, part=0)  vcvt(→bf16, part=1)
+        └──────── vadd ────────┘
+                    ↓
+              bf16 寄存器（128 lane）
+```
+
+两个细节来自实测：
+
+- `vcvt(..., part=0)` 把低 64 个数升到 fp32，`part=1` 取高 64 个；
+- 反过来窄化时，`part=0/1` 只写对应半寄存器，另一半按 `MODE_ZEROING` 置 0，
+  所以两半用 `vadd` 拼回去是安全的（0 + x = x）。这与
+  `examples/ascend/flashmla/kernel.py` 里的做法一致。
+
+mask 也按元素宽度建：`pset(16)` 给 bf16，`pset(32)` 给 fp32。
+
+---
+
+## 三、基础实现逐段读
+
+### 3.1 骨架
 
 ```python
-with T.Kernel(num_blocks) as bx:
-    x = T.alloc_shared((tile,), FP16)
-    xf = T.alloc_shared((tile,), FP32)
-    yf = T.alloc_shared((tile,), FP32)
-    y = T.alloc_shared((tile,), FP16)
-    T.annotate_buffer_versions({x: num_stages, y: num_stages})
+with T.Kernel(rows) as bx:                      # 一行一个 AI Core
+    x = T.alloc_shared((cols,), DTYPE)          # 整行搬进 UB
+    y = T.alloc_shared((cols,), DTYPE)
+    T.copy(X[bx, 0:cols], x)
 
-    for step in T.Pipelined(iterations, num_stages=num_stages):
-        begin = (step * num_blocks + bx) * tile
-        T.copy(X[begin : begin + tile], x)
-
-        with T.SimtVF(threads=threads):
-            for i in T.Parallel(tile):
-                xf[i] = T.Cast(FP32, x[i])
+    with T.SimdVF():                            # 从这里开始是显式 SIMD
+        m16 = T.simd.pset(16)
+        m32 = T.simd.pset(32)
+        for c in T.serial(cols // 128):
+            v = T.simd.vld(x[c * 128])          # 128 个 bf16
+            lo = T.simd.vcvt(v, "float32", m16, part=0)
+            hi = T.simd.vcvt(v, "float32", m16, part=1)
             ...
-            for i in T.Parallel(tile):
-                y[i] = T.Cast(FP16, yf[i])
+            T.simd.vsts(y[c * 128], T.simd.vadd(y_lo, y_hi, m16), m16)
 
-        T.copy(y, Y[begin : begin + tile])
+    T.copy(y, Y[bx, 0:cols])
 ```
 
-默认参数保持和原工程同构：`num_blocks=8`、`tile=2048`、`num_stages=2`。
-tile 内再做 512 线程的并行，`2048 / 512 = 4` 个元素/线程。
+和 `examples/ascend/example_vecadd.py` 的 SIMD 分支是同一个模板：搬运用 `T.copy`，
+计算区用 `T.SimdVF`，循环里自己决定每轮处理多少个 lane。
 
-### 3.2 主机侧：任意长度
+### 3.2 为什么必须升到 fp32
 
-kernel 要求长度是 `num_blocks × tile = 16384` 的整数倍。`tanh()` 包装函数把任意长度
-padding 到这个粒度，跑完再切回来：
+有两个独立原因，缺一不可：
+
+1. **指令层面**：CANN 9.3 的 CCE 向量指令里，`exp`、`neg`、`div` 没有 bf16 重载。
+   在 bf16 上直接写 `T.simd.vexp` 会得到编译错误
+   （`no matching function for call to 'asc_exp'`），所以 bf16 数据必须 `vcvt` 到 fp32；
+2. **数值层面**：bf16 只有 7 位显式尾数。近零处 `e^x − e^(-x)` 是两个接近 1 的数相减，
+   升 fp32 后绝对误差约 `1e-7`；如果留在 bf16，这个误差会直接吃掉结果的有效位。
+
+### 3.3 两条公式
+
+```text
+exp:    tanh(x) = (e^x − e^(-x)) / (e^x + e^(-x))
+stable: tanh(x) = sign(x) · (1 − e^(−2|x|)) / (1 + e^(−2|x|))
+```
+
+`exp` 就是原始 AscendC 算子的写法，也最容易理解；它的硬边界是 `e^x` 的上溢：
+
+| 计算 dtype | 最大有限值 | 上溢阈值 ln(max) |
+|---|---|---|
+| fp16 | 65504 | **11.09** |
+| fp32 / bf16 | ≈3.4e38 | **88.72** |
+
+超过阈值后 `exp(x) = inf`，分子分母都是 `inf`，结果是 **NaN**。
+
+`stable` 把指数压到 `e^(−2|x|) ∈ (0, 1]`，不存在上溢；`x = ±inf` 时指数是 0，
+输出 ±1；`x = NaN` 时输出 NaN。代价是近零处 `1 − e^(−2|x|)` 仍有抵消，
+这一点第四节会量化。
+
+### 3.4 主机侧：只支持 2D
+
+`tanh_simd()` 显式拒绝非 2D 输入和非法 dtype。列方向不是 128 的整数倍时补零：
 
 ```python
-padded_n = (n + granule - 1) // granule * granule
-padded = torch.zeros(padded_n, ...)   # tanh(0)=0，0 padding 不污染有效输出
-padded[:n] = flat
-out = compiled(padded)[:n].reshape(shape)
+padded_cols = (cols + 127) // 128 * 128
+padded = torch.zeros(rows, padded_cols, ...)
+padded[:, :cols] = x
+...
+return out[:, :cols].contiguous()
 ```
 
-这也是一个值得讲的点：**补零只对“0 是单位元”的逐元素算子成立**，换成 `exp`、`rsqrt`
-这类算子就不能这么写。
+补零合法只因为 **`tanh(0) = 0`，0 是单位元**。换成 `exp`、`rsqrt` 这类算子就不能这么做，
+这是练习 2 的内容。
 
-### 3.3 四种计算路径
+### 3.5 stable 分支里为什么有 `vsel`
 
-`tanh_tilelang.py` 用一个 `mode` 参数保留四条路线，方便同台对比：
-
-| mode | 中间精度 | 公式 | 用途 |
-|---|---|---|---|
-| `fp16` | fp16 | `(e^x−e^-x)/(e^x+e^-x)` | 反例：不升精度 |
-| `exp32` | fp32 | 同上 | 忠实移植原 AscendC 实现 |
-| `stable` | fp32 | `sign(x)·(1−e^-2\|x\|)/(1+e^-2\|x\|)` | 无溢出修复 |
-| `intrinsic` | fp32 | `T.tanh(x)` | 硬件指令，推荐 |
-
-四条路径的接口完全一致，精度差异只来自“中间表示 + 公式”。
-
----
-
-## 四、四条路径的精度表现
-
-### 4.1 `fp16`：指数范围不够
-
-fp16 的最大有限值是 65504，`exp(x)` 在 `x > ln(65504) ≈ 11.09` 时溢出为 `inf`。
-之后 `inf / inf = NaN`，正输入和负输入都会中招。
-
-实测（`U(-100,100)`，65536 个样本）：
-
-```text
-NaN 数量：58251（89%）
-最大 ULP：252（在未溢出的样本里）
-```
-
-这个分布里的 ULP 峰值反而比 `U(-3,3)` 小（252 vs 2950），因为 `U(-100,100)` 里接近 0 的
-样本很少，大部分值都饱和到 ±1。近零分布才是 ULP 的重灾区，见下面。
-
-近零处还有另一类问题。`x = 1e-3` 时，`e^x` 和 `e^-x` 都是 `≈1` 的数，相减只剩两位有效数字。
-实测近零分布 `1e-8 ~ 1e-2` 上最大误差 **3072 ULP**，而绝对误差只有 `2.8e-4`。
-
-### 4.2 `exp32`：忠实移植，但 |x| > 88.7 仍然溢出
-
-fp32 的最大值约 `3.4e38`，`exp(x)` 的溢出阈值是 `ln(3.4e38) ≈ 88.72`。
-超过之后，`inf/inf` 一样是 NaN：
-
-```text
-U(-100,100)：   7392 个 NaN（11.28%，正好是 |x|>88.7 的占比）
-logmag 1e-4..1e4：16893 个 NaN
-U(-3,3)：       0 个 NaN
-```
-
-**这就是原算子的真实风险**：它只在 `U(-3,3)` 上测过，而那正好是公式完全安全的区间。
-把输入换成 `U(-100,100)`，同一个公式会直接输出 NaN。
-
-需要说明：我们无法在这里重新运行原始的 AscendC 工程，所以“AscendC 的 Exp 在 |x|>88.7 时
-是否是同样的溢出语义”属于推断；但我们在 TileLang 上用同一公式、同一 fp32 精度复现了
-NaN 结果。建议在原始工程里补一条大值用例确认。
-
-### 4.3 `stable`：把指数压到 (0, 1]
-
-```text
-tanh(x) = sign(x) · (1 − e^(−2|x|)) / (1 + e^(−2|x|))
-```
-
-`e^(−2|x|)` 永远不超过 1，不存在上溢；`x = ±inf` 时指数是 0，结果是 ±1；`x = NaN` 时结果
-仍是 NaN。代价是近零处仍有 `1 − e^(−2|x|)` 的抵消，但 fp32 的绝对误差只有 `~1e-7`，
-对 fp16 输出来说足够。
-
-实测：全部分布无非有限值错误，`max_ulp ≤ 1`。
-
-### 4.4 `intrinsic`：交给硬件
-
-`T.tanh` 在本机映射为硬件 tanh。实测在全部有限样本上与“fp64 真值正确舍入到 fp16”
-**0 ULP 偏差**（`0-ULP 占比 100%`），特殊值语义也正确：
-
-```text
-tanh(NaN) = NaN
-tanh(+inf) = +1，tanh(-inf) = -1
-```
-
-为什么 `stable` 偶尔是 1 ULP 而 `intrinsic` 是 0？`stable` 先在 fp32 里算出结果，再舍入到
-fp16，这叫**双重舍入**：fp32 结果恰好落在两个 fp16 数中间时，可能舍到错误的一侧。
-`intrinsic` 由硬件直接给出 tanh 结果，实测没有出现这个问题。1 ULP 的差异不是错误，
-是浮点实现自由度的正常范围；验收时写 `≤ 1 ULP` 比写 `== 0 ULP` 更稳妥。
-
----
-
-## 五、误差机制小结
-
-| 机制 | 触发条件 | 表现 | 对策 |
-|---|---|---|---|
-| 指数上溢 | fp16: `\|x\|>11.09`；fp32: `\|x\|>88.72` | `inf/inf = NaN` | 换稳定式或用硬件 tanh |
-| 近零抵消 | `\|x\|` 很小，`e^x − e^-x` | 绝对误差小、ULP 误差大 | 升 fp32 + 硬件 tanh |
-| 双重舍入 | fp32 结果再转 fp16 | 偶发 1 ULP | 验收用 `≤1 ULP` |
-| 输出量化 | fp16 只有 10 位尾数 | 半 ULP 的固有误差 | 不能当作实现缺陷 |
-
----
-
-## 六、golden 怎么造：不要拿被测公式当真值
-
-原始工程的 `AclNNInvocation/scripts/gen_data.py`：
+stable 公式只给了 `|tanh(x)|`，符号要单独补。SIMD 版的做法是：
 
 ```python
-def tanh(x):
-    return (np.exp(x) - np.exp(-x)) / (np.exp(x) + np.exp(-x))
-
-input_x = np.random.uniform(-3, 3, [8, 2048]).astype(np.float16)
-golden = tanh(input_x)
+neg = T.simd.vcmps(xf, 0.0, m32, op="lt")      # x < 0 的 lane
+out = T.simd.vsel(T.simd.vneg(r, m32), r, neg) # mask 为真取 -r，否则取 r
 ```
 
-问题有两层：
-
-1. **公式与被测实现完全相同**。实现里的 bug，golden 里也有，测试永远发现不了；
-2. **中间结果按 fp16 存储**。`np.exp` 对 float16 数组返回 float16，每一步都已经量化。
-
-实测这个 golden 自己有多准（同一份 `U(-3,3)`，对照 CPU fp64）：
-
-```text
-fp16 golden vs fp64：max_abs = 1.064e-03，max_ulp = 2950，0-ULP 占比 39.9%
-```
-
-而工程里遗留的那次运行产物显示，原算子的输出其实**比 golden 准得多**：
-
-```text
-AscendC output vs fp64：max_abs = 2.441e-04，max_ulp = 1，0-ULP 占比 99.99%
-output vs golden：      max_abs = 9.766e-04（约 1 个 fp16 ULP）
-```
-
-也就是说：**golden 才是误差更大的那一方**，但 1e-3 的验收让两边都“通过”了。
-更极端的是大值域：`np.exp` 在 fp16 上 `x > 11.09` 就得到 `inf`，golden 直接是 NaN：
-
-```text
-x = ±11.1, ±12 → golden = [nan, nan, nan, nan]
-```
-
-正确的做法：
-
-- 在 CPU 上用 **fp64** 算真值：`torch.tanh(x.double())`；
-- 如果算子输出是 fp16，比较对象是“真值**正确舍入**到 fp16”的结果；
-- NaN/Inf 单独判定，不要混进常规误差统计。
+`vsel(src0, src1, mask)` 的语义是 `mask ? src0 : src1`。这样写丢失了 `-0.0` 的符号，
+与 `exp` 公式的行为一致；ULP 统计里 ±0 不做区分。
 
 ---
 
-## 七、验收口径：1e-3 能挡住什么
+## 四、精度坐标系：bf16 / fp16 / fp32
 
-原始 `verify_result.py` 的逻辑是：
+### 4.1 尾数与 ULP
+
+`tanh(x)` 的输出落在 `(-1, 1)`，最大量级在 `[0.5, 1)` 区间：
+
+| 输出 dtype | 显式尾数 | `[0.5,1)` 的 ULP | `1e-3` 相当于 |
+|---|---|---|---|
+| fp16 | 10 位 | 4.88e-4 | ≈ 2 ULP |
+| bf16 | 7 位 | **3.91e-3** | **≈ 0.26 ULP** |
+| fp32 | 23 位 | 5.96e-8 | ≈ 1.7e4 ULP |
+
+这张表是后面所有争论的根源：**同一个 1e-3，在 fp16 上大致是“1~2 个 ULP”，
+在 bf16 上比一个 ULP 还小，在 fp32 上则比一个 ULP 大四个数量级。**
+
+### 4.2 近零抵消
+
+`x` 很小时，`e^x` 和 `e^-x` 都接近 1。fp32 的机器精度是 `2^-24 ≈ 6e-8`，
+所以分子 `e^x − e^-x` 的绝对误差约为 `1e-7`，与输出 dtype 无关。
+
+后果是：**绝对误差一直很小，但相对误差（ULP）在 `x → 0` 时爆炸**。
+实测 `1e-8 ~ 1e-2` 分布上：
+
+```text
+simd/bf16/exp    max_abs = 5.96e-08，max_ulp = 13061
+simd/fp32/exp    max_abs = 6.52e-08，max_ulp = 855971060
+```
+
+这也是为什么 `stable` 公式并不能救近零——它只是把上溢换成了另一种抵消。
+真正解决近零的是硬件 `tanh`（第八节）。
+
+### 4.3 非有限值
+
+| 输入 | exp 公式 | stable | 硬件 `T.tanh` |
+|---|---|---|---|
+| `NaN` | NaN | NaN | NaN |
+| `+Inf` | **NaN**（`inf − inf`） | +1 | +1 |
+| `-Inf` | **NaN** | -1 | -1 |
+
+exp 公式连 `tanh(+inf) = 1` 这个基本语义都保不住。实测八种实现里，
+只有 `stable` 和硬件 `tanh` 的三项特殊值全部正确。
+
+---
+
+## 五、golden 与验收
+
+### 5.1 golden 必须独立，而且必须按输出 dtype 舍入
+
+正确做法：
+
+```python
+ref = torch.tanh(x_in.double()).to(x_in.dtype)   # CPU fp64 真值 → 正确舍入
+```
+
+两个坑：
+
+1. **不要用被测公式造 golden**。原始 `gen_data.py` 就是
+   `(np.exp(x) - np.exp(-x)) / (np.exp(x) + np.exp(-x))`，而且让 `np.exp` 在 fp16 上
+   逐步量化。这样造出的 golden 和实现共享同一个公式缺陷，测试发现不了溢出，
+   而且 golden 自己就带几千 ULP 的误差；
+2. **golden 必须舍入到输出 dtype**。如果拿未舍入的 fp64 真值去和一个正确的 bf16
+   实现比，**40.4%** 的元素会超过 1e-3——这些“误差”全部来自 bf16 量化本身。
+   原始工程的 golden 是在 fp16 里算的，所以在 dtype 这一点上没有犯这个错。
+
+### 5.2 ULP 用位模式算
+
+把浮点位模式映射成单调整数，键差就是 ULP 距离：
+
+```python
+b = bits.to(torch.int32) & 0xFFFF
+sign = (b & 0x8000) != 0
+mag = b & 0x7FFF
+key = torch.where(sign, 0x8000 - mag, 0x8000 + mag)
+ulp = (key(y) - key(ref)).abs()
+```
+
+fp32 把 16 位换成 32 位同理。不要用 `|y−ref| / ulp` 估——`ulp` 随指数变化，
+在跨数量级分布上会算错。
+
+### 5.3 原始 1e-3 验收的问题
+
+`AclNNInvocation/scripts/verify_result.py` 的判定是：
 
 ```text
 atol 通过： |y − golden| <= 1e-3
 rtol 通过： |y − golden| / (max(|y|, |golden|) + 1e-3) <= 1e-3
-整体通过： 两个条件里至少一个的失败比例 <= 0.1%
+整体通过： 任一条件的失败比例 <= 0.1%
 ```
 
-它的问题不在“1e-3 这个数”，而在**误差度量的形状**：
+三个问题：
 
-1. **在 |y|≈1 附近，1e-3 约等于 1 个 fp16 ULP**（`[1,2)` 的 ULP 是 `2^-10 ≈ 9.77e-4`），
-   所以这一段的判定还算合理；
-2. **在 |y| 很小时，atol 完全主导**。`x = 1e-3` 时 `tanh(x) ≈ 1e-3`，允许 `1e-3` 的绝对误差
-   等于允许 100% 的相对误差；
-3. **它不检查 NaN/Inf**。NaN 参与比较一律为 False，会被算成“失败”；反过来，如果 golden
-   也是 NaN（比如 fp16 公式生成的大值 golden），两边 NaN 也会让脚本直接判失败。
+1. **阈值没有跟 dtype 绑定**。在 bf16 输出上，`1e-3` 小于半个 ULP：
+   一个“每个元素都差 1 ULP”的实现，实测 **91.5%** 的元素会失败——
+   它会误伤一个完全合理的实现。反过来在 fp32 输出上，`1e-3` 约等于
+   1.7e4 ULP，`max_ulp` 是 2 还是 16000 都能通过，完全失去了区分能力；
+2. **近零处相对误差无意义**。`y = 1e-8` 时允许 `1e-3` 的绝对误差，相对误差是 `10^5`；
+3. **不判 NaN/Inf**。exp 公式在大值上输出 NaN，这条判据只能靠“NaN 参与比较恒为 False”
+   间接抓到，而 `+Inf` 的语义错误完全看不出来。
 
-这正是 `fp16` 路径能“通过”的原因：在 `U(-3,3)` 上它的最大绝对误差 `1.064e-3` 只比 1e-3
-略大，但 rtol 的分母加了 1e-3，失败比例仍在 0.1% 以内；而它的真实 ULP 误差是 **2950**。
+### 5.4 推荐的判据组合
 
-推荐的验收组合（本目录的测试就是这么做的）：
+本目录的测试用四条一起判：
 
-| 维度 | 判据 | 说明 |
+| 维度 | 判据 | 抓什么 |
 |---|---|---|
-| 有限值精度 | `max_ulp <= 1`（对照正确舍入的 fp16） | 能抓住近零抵消、双重舍入 |
-| 相对误差 | `\|y−ref\| / max(\|y\|,\|ref\|) <= 1e-3` | 大值域 |
-| 非有限值 | NaN/Inf 与真值**逐元素一致** | 防止溢出被 atol 掩盖 |
-| 分布覆盖 | 原始分布 + 大值 + 近零 + 边界 | 见下一节 |
+| 有限值精度 | `max_ulp <= 1`（bf16）/ `<= 2`（fp32 硬件 tanh） | 公式误差、抵消、双重舍入 |
+| 绝对误差 | `max_abs <= 1e-3` | 近零、大值 |
+| 非有限值 | NaN/Inf 与真值逐元素一致 | 上溢、特殊值语义 |
+| 分布覆盖 | 原始分布 + 大值 + 近零 + 边界 + 特殊值 | 定义域漏洞 |
 
 ---
 
-## 八、测试设计
+## 六、基础篇实测
 
-`test_tanh_accuracy.py` 的用例：
+每个用例 65536 个样本，形状 `(128, 512)`；真值为 CPU fp64 `torch.tanh`
+正确舍入到 bf16。
 
-| 用例 | 目的 |
-|---|---|
-| `orig U(-3,3)` | 复现原始工程分布，证明“原测试能过” |
-| `U(-1,1)`、`normal(0,1)` | 常规分布 |
-| `logmag 1e-4..1e4` | 对数均匀，同时覆盖很小和很大的输入 |
-| `U(-100,100)` | 跨越 fp32 exp 的 88.7 阈值 |
-| `near0 1e-8..1e-2` | 近零抵消 |
-| `edges` | `0、±0、1e-8、±1、±10、±11、±20、±80、±88、±89、±100、±1000、±65504` |
-| 特殊值 | `NaN → NaN`、`±Inf → ±1`（单独判定） |
-| padding 路径 | `n = 20000`，验证非整除长度与 shape 保持 |
+| case | 公式 | max_abs | max_ulp | 0-ULP 占比 | 非有限值不符 | 原 1e-3 | NaN |
+|------|------|---------|---------|------------|--------------|---------|-----|
+| orig U(-3,3) | exp | 0.000e+00 | 0 | 100.0% | 0 | pass | 0 |
+| orig U(-3,3) | stable | 0.000e+00 | 0 | 100.0% | 0 | pass | 0 |
+| U(-1,1) | exp | 0.000e+00 | 0 | 100.0% | 0 | pass | 0 |
+| U(-1,1) | stable | 0.000e+00 | 0 | 100.0% | 0 | pass | 0 |
+| normal(0,1) | exp | 5.960e-08 | 1 | 100.0% | 0 | pass | 0 |
+| normal(0,1) | stable | 0.000e+00 | 0 | 100.0% | 0 | pass | 0 |
+| logmag 1e-4..1e4 | exp | 0.000e+00 | 0 | 100.0% | 16891 | FAIL | 16891 |
+| logmag 1e-4..1e4 | stable | 0.000e+00 | 0 | 100.0% | 0 | pass | 0 |
+| U(-100,100) | exp | 0.000e+00 | 0 | 100.0% | 7370 | FAIL | 7370 |
+| U(-100,100) | stable | 0.000e+00 | 0 | 100.0% | 0 | pass | 0 |
+| near0 1e-8..1e-2 | exp | 5.960e-08 | 13061 | 54.7% | 0 | pass | 0 |
+| near0 1e-8..1e-2 | stable | 1.863e-08 | 12933 | 62.1% | 0 | pass | 0 |
+| edges | exp | 1.001e-08 | 12844 | 90.0% | 18720 | FAIL | 18720 |
+| edges | stable | 1.001e-08 | 12844 | 92.9% | 0 | pass | 0 |
 
-ULP 误差用位模式算，而不是用 `(y−ref)/ulp` 估：
+读表：
+
+1. **在定义域内，bf16 输出的 exp 公式是精确的**：`U(-3,3)`、`U(-1,1)` 全部 0 ULP。
+   原因是 fp32 中间结果的误差远小于 bf16 的半个 ULP，双重舍入几乎不会发生；
+2. **`|x| > 88.72` 直接 NaN**：`U(-100,100)` 有 7370 个样本越界（11.2%），
+   `logmag` 有 16891 个。原始算子只测过 `U(-3,3)`，正好落在安全区；
+3. **近零区 ULP 上万，但绝对误差只有 1e-8**：`1e-3` 的 atol 完全兜住，
+   于是验收显示 pass——这正是“固定阈值”掩盖问题的典型；
+4. **edges 用例里的 12844 ULP 也来自 ±1e-8、±1e-4 这些近零边界值**，
+   不是大值出了问题。
+
+---
+
+## 七、进阶一：fp32
+
+fp32 版反而更短：一个寄存器就是 64 个数，不需要 `vcvt` 升宽/窄化。
 
 ```python
-def ordered_keys(bits):
-    bits = bits.astype(np.uint16)
-    sign = (bits & 0x8000).astype(bool)
-    mag = bits & 0x7FFF
-    return np.where(sign, 0x8000 - mag, 0x8000 + mag).astype(np.int32)
-
-ulp = np.abs(ordered_keys(y.view(np.uint16)) - ordered_keys(ref16.view(np.uint16)))
+with T.SimdVF():
+    m32 = T.simd.pset(32)
+    for c in T.serial(cols // 64):
+        v = T.simd.vld(x[c * 64])
+        ep = T.simd.vexp(v, m32)
+        en = T.simd.vexp(T.simd.vneg(v, m32), m32)
+        out = T.simd.vdiv(T.simd.vsub(ep, en, m32),
+                          T.simd.vadd(ep, en, m32), m32)
+        T.simd.vsts(y[c * 64], out, m32)
 ```
 
-把 fp16 的位模式映射成单调整数后，两个值的键差就是 ULP 距离；`±0` 映射到同一个键，
-NaN/Inf 单独过滤。
+实测（同一批输入、同一批用例）：
 
-测试里还有一条**反向断言**：错误的实现必须按预期失败。比如
+| case | 实现 | max_abs | max_ulp | 0-ULP 占比 | 原 1e-3 |
+|------|------|---------|---------|------------|---------|
+| orig U(-3,3) | fp32/simd/exp | 1.192e-07 | 4908 | 40.0% | pass |
+| orig U(-3,3) | fp32/simd/stable | 1.192e-07 | 1094 | 49.6% | pass |
+| orig U(-3,3) | fp32/simt/tanh | 1.192e-07 | **2** | 82.0% | pass |
+| normal(0,1) | fp32/simd/exp | 1.192e-07 | 16315 | 40.7% | pass |
+| normal(0,1) | fp32/simt/tanh | 1.192e-07 | 2 | 66.3% | pass |
+| logmag 1e-4..1e4 | fp32/simd/exp | 1.192e-07 | 6367 | 30.1% | FAIL（16892 NaN） |
+| logmag 1e-4..1e4 | fp32/simt/tanh | 1.192e-07 | 2 | 91.5% | pass |
+| U(-100,100) | fp32/simd/exp | 1.192e-07 | 204 | 93.4% | FAIL（7386 NaN） |
+| U(-100,100) | fp32/simt/tanh | 5.960e-08 | 2 | 99.5% | pass |
+| near0 1e-8..1e-2 | fp32/simd/exp | 6.519e-08 | 8.56e8 | 0.1% | pass |
+| near0 1e-8..1e-2 | fp32/simt/tanh | 9.313e-10 | **1** | 100.0% | pass |
 
-- `exp32` 在 `U(-100,100)` 上必须出现 NaN；
-- `fp16` 在 `U(-3,3)` 上必须出现上百 ULP 的误差。
+结论很反直觉：
 
-否则说明测试本身失效了。这比只断言“好实现能过”更能防止测试退化。
+- **bf16 输出把 exp 公式的误差藏起来了**（0 ULP），
+  **换到 fp32 输出，同一个公式立刻暴露**：常规分布上就有 4908~16315 ULP；
+- 但原始 `1e-3` 验收对它们**全部放行**——因为绝对误差只有 `1e-7`，
+  远小于 `1e-3`。阈值太松，无法区分“硬件 tanh 的 2 ULP”和“公式的 1.6 万 ULP”；
+- 硬件 `T.tanh` 在 fp32 上是 **2 ULP**，不是 0。这是近似函数的正常误差，
+  验收写 `<= 2 ULP` 才是对的；bf16 输出上它才是 0 ULP（输出粒度更粗）。
 
 ---
 
-## 九、实测结果
+## 八、进阶二：SIMT
 
-环境：Ascend 950DT、CANN 9.3.0、torch_npu 2.10.0、tilelang 0.1.16+git37d66396。
-每个用例 65536 个 fp16 样本，真值为 CPU fp64 `torch.tanh`。
-`max_abs` 只在有限样本上统计；`原验收` 指按 `verify_result.py` 的逻辑判定。
+SIMT 版不再手写 lane：`T.SimtVF(threads)` 开一组线程，`T.Parallel` 把行内元素分给它们。
 
-| case | mode | max_abs | max_ulp | 0-ULP 占比 | 非有限值不符 | 原验收 | NaN 数 |
-|------|------|---------|---------|------------|--------------|--------|--------|
-| orig U(-3,3) | fp16 | 1.064e-03 | 2950 | 39.9% | 0 | pass | 0 |
-| orig U(-3,3) | exp32 | 2.441e-04 | 1 | 100.0% | 0 | pass | 0 |
-| orig U(-3,3) | stable | 2.441e-04 | 1 | 100.0% | 0 | pass | 0 |
-| orig U(-3,3) | intrinsic | 2.441e-04 | 0 | 100.0% | 0 | pass | 0 |
-| U(-1,1) | fp16 | 8.826e-04 | 3061 | 43.7% | 0 | pass | 0 |
-| U(-1,1) | exp32 | 2.440e-04 | 1 | 100.0% | 0 | pass | 0 |
-| U(-1,1) | stable | 2.440e-04 | 1 | 100.0% | 0 | pass | 0 |
-| U(-1,1) | intrinsic | 2.440e-04 | 0 | 100.0% | 0 | pass | 0 |
-| normal(0,1) | fp16 | 1.064e-03 | 3034 | 42.6% | 0 | pass | 0 |
-| normal(0,1) | exp32 | 2.441e-04 | 1 | 100.0% | 0 | pass | 0 |
-| normal(0,1) | stable | 2.441e-04 | 1 | 100.0% | 0 | pass | 0 |
-| normal(0,1) | intrinsic | 2.441e-04 | 0 | 100.0% | 0 | pass | 0 |
-| logmag 1e-4..1e4 | fp16 | 1.064e-03 | 3072 | 21.9% | 24301 | FAIL | 24301 |
-| logmag 1e-4..1e4 | exp32 | 2.441e-04 | 1 | 99.2% | 16893 | FAIL | 16893 |
-| logmag 1e-4..1e4 | stable | 2.441e-04 | 1 | 100.0% | 0 | pass | 0 |
-| logmag 1e-4..1e4 | intrinsic | 2.441e-04 | 0 | 100.0% | 0 | pass | 0 |
-| U(-100,100) | fp16 | 9.871e-04 | 252 | 73.4% | 58251 | FAIL | 58251 |
-| U(-100,100) | exp32 | 2.441e-04 | 0 | 100.0% | 7392 | FAIL | 7392 |
-| U(-100,100) | stable | 2.441e-04 | 0 | 100.0% | 0 | pass | 0 |
-| U(-100,100) | intrinsic | 2.441e-04 | 0 | 100.0% | 0 | pass | 0 |
-| near0 1e-8..1e-2 | fp16 | 2.826e-04 | 3072 | 7.9% | 0 | pass | 0 |
-| near0 1e-8..1e-2 | exp32 | 3.328e-07 | 1 | 67.3% | 0 | pass | 0 |
-| near0 1e-8..1e-2 | stable | 3.328e-07 | 0 | 100.0% | 0 | pass | 0 |
-| near0 1e-8..1e-2 | intrinsic | 3.328e-07 | 0 | 100.0% | 0 | pass | 0 |
-| edges | fp16 | 6.129e-04 | 1678 | 57.1% | 32762 | FAIL | 32762 |
-| edges | exp32 | 1.246e-04 | 0 | 100.0% | 18720 | FAIL | 18720 |
-| edges | stable | 1.246e-04 | 0 | 100.0% | 0 | pass | 0 |
-| edges | intrinsic | 1.246e-04 | 0 | 100.0% | 0 | pass | 0 |
+```python
+with T.Kernel(rows) as bx:
+    x = T.alloc_shared((cols,), dtype)
+    y = T.alloc_shared((cols,), dtype)
+    T.copy(X[bx, 0:cols], x)
+    with T.SimtVF(threads=512):
+        for i in T.Parallel(cols):
+            xf = T.Cast("float32", x[i])
+            y[i] = T.Cast(dtype, T.tanh(xf))   # 硬件 tanh
+    T.copy(y, Y[bx, 0:cols])
+```
 
-三个可以直接读出来的结论：
+`T.Parallel` 会自动处理“列数不是线程数整数倍”的尾段，所以 SIMT 版不需要 padding。
+`algo="exp"` 则把 `T.tanh(xf)` 换回 exp 公式，用于对照。
 
-1. **`fp16` 在常规分布上就能骗过 1e-3 验收**：`U(-3,3)` 上 max_ULP 2950，`原验收` 仍是 pass；
-2. **`exp32` 的失败只由输入域决定**：`U(-3,3)` 全对，`U(-100,100)` 直接 11.28% NaN；
-3. **`stable` / `intrinsic` 在所有分布上 `非有限值不符 = 0`，`max_ulp <= 1`**。
+实测：
 
-补充结果：
+| case | bf16/simt/exp | bf16/simt/tanh | fp32/simt/tanh |
+|---|---|---|---|
+| orig U(-3,3) | 0 ULP | **0 ULP** | 2 ULP |
+| logmag 1e-4..1e4 | NaN 16891 | **0 ULP** | 2 ULP |
+| U(-100,100) | NaN 7370 | **0 ULP** | 2 ULP |
+| near0 1e-8..1e-2 | 13061 ULP | **0 ULP** | 1 ULP |
+| edges | NaN 18720 | **0 ULP** | 1 ULP |
+
+特殊值八种实现全测了一遍，只有 `stable` 和硬件 `tanh` 的结果是：
 
 ```text
-特殊值：tanh(NaN)=NaN True，tanh(+inf)=+1 且 tanh(-inf)=-1 True
-padding：n=20000（padding 到 32768），max_ulp=0，shape 保持 True
+tanh(NaN) = NaN，tanh(+Inf) = +1，tanh(-Inf) = -1
 ```
 
----
+padding 路径：`(64, 200)` 的 bf16 输入补到 256 列，输出 shape 不变，`max_ulp = 0`。
 
-## 十、移植保真度：与原始 AscendC 产物逐位对比
+SIMD 与 SIMT 的对照：
 
-原工程目录里留有一次运行的 `input/input_x.bin`、`output/golden.bin`、`output/output_z.bin`
-（16384 个 fp16）。我们直接拿同一份输入跑 TileLang 移植：
-
-```text
-exp32    vs AscendC output：max_abs = 0.0       完全一致 100.0%
-intrinsic vs AscendC output：max_abs = 3.05e-05  完全一致 99.99%
-```
-
-`exp32` 模式与原 AscendC 输出**逐位相同**。这说明：
-
-- 移植没有改变数值语义；
-- 前面关于原实现的误差分析（fp64 golden、ULP）可以放心地套到原算子上；
-- 原算子在 `U(-3,3)` 上的精度确实很好（max_ulp = 1），问题只在输入域覆盖。
+- `bf16 + exp` 两条路径的指标完全相同（0 ULP，同一批 NaN），说明 SIMT 只是
+  换了一种表达分 lane 的方式，数值语义没有漂移；
+- 差别在硬件能力：SIMD 指令集里没有 `vtanh`，想用硬件 tanh 只能走 SIMT 的 `T.tanh`；
+- 写 SIMT 的代价是放弃对 lane 的显式控制，好处是代码短、可用高层指令。
 
 ---
 
-## 十一、结论与练习
+## 九、误差机制小结
 
-### 结论
-
-1. **fp16 算子必须升 fp32 算，但升 fp32 不等于安全**：还要检查输入域是否会让 exp 溢出。
-2. **公式选择决定定义域**：`(e^x−e^-x)/(e^x+e^-x)` 在 fp32 下也有 88.7 的硬边界；
-   稳定式和硬件 `T.tanh` 没有这个限制。
-3. **golden 必须独立于被测实现**：fp16 公式 golden 自己就有 2950 ULP 的误差，
-   用它做基准等于让实现自己考自己。
-4. **1e-3 的验收挡不住近零误差和非有限值**，要补 ULP 和非有限值判据。
-5. **测试分布就是测试的边界**：`U(-3,3)` 上的全绿，不代表 `U(-100,100)` 也能跑。
-
-### 练习
-
-1. **bf16 版本**：把输入输出换成 bf16，重复同一张表。bf16 只有 8 位尾数，`[0.5,1)` 的
-   ULP 是 `2^-9 ≈ 1.95e-3`，`1e-3` 的 atol 已经小于 1 ULP。原有的验收口径还成立吗？
-2. **去掉 padding**：用显式 mask 处理非整除长度，与补零方案对比精度和代码复杂度。
-   注意对 tanh 来说补 0 是合法的，换成 `exp` 就不合法了。
-3. **无 tanh 指令的后端**：把 `intrinsic` 分支替换成 `stable`，确认全范围仍然 `≤1 ULP`，
-   并解释近零处为什么不会超过 1 ULP。
-4. **补一条能抓住溢出的用例**：往原工程的测试数据里加 `|x| > 89` 的样本，重跑
-   `verify_result.py`，观察它从 pass 变成 fail，并说明原因。
-5. **双重舍入实验**：构造一组输入，使 `exp32` 与 `intrinsic` 的结果相差 1 ULP，
-   用 fp64 判断哪一边才是正确舍入。
-6. **重新构建并实测原 AscendC 算子**：在 `TanhCustom` 里把 `gen_data.py` 的分布改成
-   `U(-100,100)`，确认原实现在大值上的真实行为（是 NaN 还是饱和），补上本节的推断缺口。
+| 机制 | 触发条件 | 表现 | 对策 |
+|---|---|---|---|
+| 指数上溢 | exp 公式；fp16 `\|x\|>11.09`，fp32/bf16 `\|x\|>88.72` | `inf/inf = NaN` | stable 公式或硬件 tanh |
+| 近零抵消 | `e^x − e^-x` 或 `1 − e^-2\|x\|` | 绝对误差 ~1e-7，ULP 上万 | 硬件 tanh；或近零直接返回 x |
+| 输出量化 | bf16 只有 7 位显式尾数 | `[0.5,1)` 的 ULP 达 3.9e-3 | 验收用 ULP，不要用固定 atol |
+| 双重舍入 | fp32 结果再舍入到 bf16 | 偶发 1 ULP | 判据留 1 ULP 余量 |
+| 特殊值 | exp 公式遇到 ±Inf | +Inf 输出 NaN | 单独判 NaN/Inf |
 
 ---
 
-## 十二、延伸阅读
+## 十、把样例变成作业
 
-- `/home/y00936642/TanhCustom/TanhCustom/op_kernel/tanh_custom.cpp` —— 原始 AscendC 实现；
-- `/home/y00936642/TanhCustom/AclNNInvocation/scripts/gen_data.py`、`verify_result.py`
-  —— 原始 golden 与验收逻辑；
-- `tilelang` 仓库 `examples/ascend/example_vecadd.py` —— 本移植的流水/双缓冲模板；
-- `tilelang` 仓库 `examples/ascend/example_rmsnorm.py` —— 同类逐元素/归约算子的写法；
+1. **bf16 直算**：去掉 `vcvt`，直接在 bf16 上写 `T.simd.vexp` 和 `T.simd.vdiv`，
+   记录编译错误；再试 `T.SimtVF` 下的 bf16 `T.exp`，看看是编译失败还是自动升精度，
+   并用 ULP 表说明为什么不能留在 bf16。
+2. **补零的合法性**：把 tanh 换成 `exp`，验证“补零 → 切回”为什么不再成立，
+   给出两种正确写法（mask 或尾块单独处理）。
+3. **近零恒等分支**：当 `|x| < 2^-7` 时直接输出 `x`（此时 `tanh(x) ≈ x`），
+   重跑近零用例，看 ULP 从 13061 降到多少；解释阈值怎么选。
+4. **fp32 的 2 ULP**：解释为什么 fp32 输出上硬件 tanh 是 2 ULP 而不是 0，
+   并构造一组输入让 `stable` 与 `tanh` 相差超过 1000 ULP。
+5. **SIMT 参数**：把 `threads` 从 512 改成 128 / 1024，确认数值结果不变，
+   并观察编译出的 `T.Parallel` 如何切分列。
+6. **通用形状**：去掉 2D 限制，把 `(M, N)` 推广到任意 N（含非 128 倍数），
+   比较 padding、mask、尾块三种方案。
+7. **工程化**：参照 `/home/y00936642/ops-tilelang` 的组织方式
+   （`xxx.py` 对外接口 + `xxx_kernel.py` 计算核 + `tests/`），
+   把本样例拆成同样结构。
+
+---
+
+## 十一、延伸阅读
+
+- `/home/y00936642/TanhCustom` —— 原始 AscendC 算子（fp16、8 核、8 tile、双缓冲）；
+- `examples/ascend/example_vecadd.py` —— 同一份代码里同时给出 SIMD 和 SIMT 两种写法；
+- `examples/ascend/example_rmsnorm.py` —— 逐元素 + 归约的组合；
+- `/home/y00936642/ops-tilelang/src/cann_ops_tilelang/` —— 工业级算子仓：
+  `attention/rope_kernel.py`、`sampling/prompt_logprobs_kernel.py` 等都有 `T.SimtVF` 的真实用法；
+  对应测试在 `tests/` 下，可以对照本目录的测试结构；
 - `docs/programming_guides/language_basics.md` —— `T.Parallel`、`T.copy` 的语义；
-- IEEE 754 / fp16 舍入规则：理解 ULP、双重舍入和正确舍入的出发点。
+- IEEE 754 / bf16 舍入规则 —— 理解 ULP 和“正确舍入”的出发点。
