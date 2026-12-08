@@ -24,6 +24,7 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 | `sinh_simt.py` | 单 kernel 的 SIMT 写法：`T.SimtVF` + `T.Parallel`，就地计算，打印 PASS |
 | `sinh_ordinary.py` | 普通写法：kernel 主体只写 `T.tile.exp/mul/sub`，不出现线程、lane、mask |
 | `run_prof.sh` | 一次性采集 SIMD / SIMT 两版的 CCE 源码 + msopprof 性能数据 |
+| `perf_data/` | 两份干净的 msopprof 原始采集（CSV + trace.json），附对账说明 |
 | `test_sinh_accuracy.py` | 两篇共用的精度套件：fp64 真值、ULP、分布覆盖、特殊值、padding、反向断言 |
 
 ## 环境
@@ -87,23 +88,25 @@ msprof op --output=msprof_simt --kernel-name=main_kernel \
 其中 `PipeUtilization.csv` 是各 pipe 占用，`trace.json` 是 SCALAR / MTE2 /
 VECTOR / MTE3 的 pipe 时间线（MindStudio 里可视化）。
 
-实测（Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz，两版背靠背各跑一次）：
+实测（Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz，两版背靠背各跑一次，
+原始数据见 `perf_data/`）：
 
 | 版本 | Task Duration | AIV time 均值 | vec 占用 | MTE2 占用 | MTE3 占用 | 标量占用 |
 |---|---|---|---|---|---|---|
-| SIMD | 7.853 us | 6.504 us | 19.7% | 34.0% | 23.8% | 10.3% |
-| SIMT | 9.862 us | 8.487 us | 40.1% | 28.3% | 18.4% | 5.4% |
+| SIMD | 7.558 us | 6.000 us | 21.4% | 35.7% | 25.6% | 6.6% |
+| SIMT | 10.153 us | 8.854 us | 38.4% | 27.0% | 16.5% | 8.1% |
 
 SIMT 版**不是**没有 vector 时间：它的计算同样由 vector pipe 承担，只是 profiler
 按执行模式分开统计——
 
-- SIMD 版：`aiv_vec_ratio = 19.7%`，全部计入 `aiv_vec_vf_ratio`（SIMD-VF），
+- SIMD 版：`aiv_vec_ratio = 21.4%`，全部计入 `aiv_vec_vf_ratio`（SIMD-VF），
   `aiv_vec_simt_vf_ratio = 0`；
-- SIMT 版：`aiv_vec_ratio = 40.1%`，全部计入 `aiv_vec_simt_vf_ratio`（SIMT-VF），
+- SIMT 版：`aiv_vec_ratio = 38.4%`，全部计入 `aiv_vec_simt_vf_ratio`（SIMT-VF），
   `aiv_vec_vf_ratio = 0`。
 
 SIMT 的 vector 占用反而更高：`float2` 运算按每线程 2 lane 执行，`expf` 也不像
 `vexp` 那样一次 64 lane，指令效率更低，这是它总时长更长的原因之一。
+设备共享时时长有 10% 级抖动，两版对比看趋势，不要抠单次绝对值。
 
 **采信前先对账**：同一个 OPPROF 目录里，`PipeUtilization.csv` 的
 `aiv_vec_time / aiv_mte2_time / aiv_mte3_time` 应与 `trace.json` 中
