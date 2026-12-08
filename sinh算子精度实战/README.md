@@ -20,7 +20,8 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 | `Sinh算子实验文档.md` | 实验手册：算子公式与规格、所需 API 的签名与语义定义、操作步骤、报告要求 |
 | `sinh_simd_2d.py` | 基础篇参考实现：2D、bf16、`T.simd.vcvt/vexp/vneg/vsub/vmuls` |
 | `sinh_advanced.py` | 进阶篇：fp32 + SIMD、bf16/fp32 + SIMT |
-| `sinh_ordinary.py` | 普通写法：只调用 tile_exp / tile_mul / tile_sub，不出现线程、lane、mask |
+| `sinh_simt.py` | 单 kernel 的 SIMT 写法：`T.SimtVF` + `T.Parallel`，就地计算，打印 PASS |
+| `sinh_ordinary.py` | 普通写法：kernel 主体只写 `T.tile.exp/mul/sub`，不出现线程、lane、mask |
 | `test_sinh_accuracy.py` | 两篇共用的精度套件：fp64 真值、ULP、分布覆盖、特殊值、padding、反向断言 |
 
 ## 环境
@@ -38,7 +39,11 @@ python sinh_simd_2d.py
 # 2) 进阶篇：fp32 SIMD 与 SIMT 两条路径
 python sinh_advanced.py
 
-# 3) 完整精度报告（4 条实现 × 7 种分布，约 2 分钟）
+# 3) 单文件对比：SIMT 写法 / 普通 tile 写法（均为 rtol=atol=1e-5，打印 PASS）
+python sinh_simt.py
+python sinh_ordinary.py
+
+# 4) 完整精度报告（4 条实现 × 7 种分布，约 2 分钟）
 python test_sinh_accuracy.py
 ```
 
