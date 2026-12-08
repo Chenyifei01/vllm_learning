@@ -14,6 +14,7 @@
 | `sinh_simd_2d.py` | 基础篇参考实现：2D、bf16、`T.SimdVF` + `T.simd.*` 显式指令 |
 | `sinh_advanced.py` | 进阶篇：fp32 + SIMD、bf16/fp32 + SIMT |
 | `test_sinh_accuracy.py` | 两篇共用的一套精度指标与断言 |
+| `Sinh算子实验文档.md` | 实验手册：算子定义、API 定义、操作步骤、报告要求 |
 
 ---
 
