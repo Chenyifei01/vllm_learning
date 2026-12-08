@@ -87,17 +87,29 @@ msprof op --output=msprof_simt --kernel-name=main_kernel \
 其中 `PipeUtilization.csv` 是各 pipe 占用，`trace.json` 是 SCALAR / MTE2 /
 VECTOR / MTE3 的 pipe 时间线（MindStudio 里可视化）。
 
-实测（Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz）：
+实测（Ascend 950DT，32 个 block，1024×1024 fp32，1650 MHz，两版背靠背各跑一次）：
 
 | 版本 | Task Duration | AIV time 均值 | vec 占用 | MTE2 占用 | MTE3 占用 | 标量占用 |
 |---|---|---|---|---|---|---|
-| SIMD | 7.552 us | 6.255 us | 20.5% | 35.8% | 25.2% | 11.0% |
-| SIMT | 8.312 us | 7.276 us | — | — | 4.6% | 47.8% |
+| SIMD | 7.853 us | 6.504 us | 19.7% | 34.0% | 23.8% | 10.3% |
+| SIMT | 9.862 us | 8.487 us | 40.1% | 28.3% | 18.4% | 5.4% |
 
-两点提醒：msopprof 默认 5 次 warm-up + 1 次采集，机器上有别的任务时会抖动，
-表里的数只用于两版互相对比，不要当绝对性能；SIMT 版的 `aiv_vec_time` 记 0，
-expf 的算力主要落在 SFU（`aiv_vec_sfu_ratio ≈ 17.5%`），看 SIMD/SIMT 的差异
-应以 Task Duration 为准。
+SIMT 版**不是**没有 vector 时间：它的计算同样由 vector pipe 承担，只是 profiler
+按执行模式分开统计——
+
+- SIMD 版：`aiv_vec_ratio = 19.7%`，全部计入 `aiv_vec_vf_ratio`（SIMD-VF），
+  `aiv_vec_simt_vf_ratio = 0`；
+- SIMT 版：`aiv_vec_ratio = 40.1%`，全部计入 `aiv_vec_simt_vf_ratio`（SIMT-VF），
+  `aiv_vec_vf_ratio = 0`。
+
+SIMT 的 vector 占用反而更高：`float2` 运算按每线程 2 lane 执行，`expf` 也不像
+`vexp` 那样一次 64 lane，指令效率更低，这是它总时长更长的原因之一。
+
+**采信前先对账**：同一个 OPPROF 目录里，`PipeUtilization.csv` 的
+`aiv_vec_time / aiv_mte2_time / aiv_mte3_time` 应与 `trace.json` 中
+VECTOR / MTE2 / MTE3 的区间长度一致。对不上（例如 vec_time=0 而 trace 里有
+3.4 us 的 VECTOR）就说明这次采集数据是坏的——设备上有别的 NPU 任务时出现过，
+且 msprof 仍会打印 `All task success`。这种数据直接作废重跑，不要照着填表。
 
 ## 核心结论
 
