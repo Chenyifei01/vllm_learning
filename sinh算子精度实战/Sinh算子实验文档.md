@@ -6,7 +6,7 @@
 | 算子公式 | `sinh(x) = (e^x − e^(-x)) / 2` |
 | 必做内容 | fp32、显式 SIMD 实现（补全 `sinh_exercise.py`） |
 | 选做内容 | SIMT 实现与对比（同一文件 `--mode simt`） |
-| 拓展内容 | 固定核数（`T.Persistent`）+ 多缓冲流水 |
+| 拓展内容 | 多缓冲、固定核数 + 多缓冲（两版对照） |
 | 性能工具 | `msprof op`（msopprof），`Default,PipeTimeline` |
 | 精度验收 | `rtol=1e-5, atol=1e-5`，脚本打印 `PASS` |
 
@@ -440,27 +440,57 @@ print(df[["aiv_time(us)", "aiv_vec_ratio", "aiv_mte2_ratio", "aiv_mte3_ratio"]].
 
 ---
 
-## 七、拓展：固定核数 + 多缓冲流水（选学）
+## 七、拓展：多缓冲与固定核数（选学）
 
 必做版有两个结构性问题：
 
-- **block 数随 tile 数增长**：`T.Kernel(m_num * n_num)` 在 1024×1024 上是 32 个
-  block，4096×4096 就是 512 个；每个 block 都是一次独立的任务下发和调度；
 - **搬运与计算串行**：一个 block 内先 GM→UB，再算，再 UB→GM，搬运时
-  vector pipe 空转。
+  vector pipe 空转；
+- **block 数随 tile 数增长**：`T.Kernel(m_num * n_num)` 在 1024×1024 上是
+  32 个 block，4096×4096 就是 512 个；每个 block 都是一次独立的任务下发。
 
-这一节做两处优化，完整代码见 `sinh_simd_pipelined.py`：
+这一节给出两个递进的优化版本，两个都保留，方便对照：
 
-1. **固定核数**：grid 固定为设备 AIV 数，每个 core 用 `T.Persistent` 领 tile；
-2. **多缓冲**：UB 开 `num_stages` 份，tile 之间的搬入 / 计算 / 搬出重叠。
+| 文件 | 做的事 |
+|---|---|
+| `sinh_simd_pipelined.py` | 只做多缓冲，grid 仍是 `m_num × n_num` |
+| `sinh_simd_persistent.py` | 固定核数 + 多缓冲，两处一起做 |
 
-### 7.1 优化 1：固定核数
+### 7.1 优化 A：多缓冲（`sinh_simd_pipelined.py`）
+
+不改变 grid，只把每个 core 的 128×256 整块切成 2 个 64×256 子块，
+在子块循环上开流水：
+
+```python
+x_ub = T.alloc_shared((sub_M, block_N), dtype)
+T.annotate_buffer_versions({x_ub: num_stages})
+
+for s in T.Pipelined(steps, num_stages=num_stages):
+    T.copy(X[row0 : row0 + sub_M, col0 : col0 + block_N], x_ub)
+    with T.SimdVF(): ...          # 计算，与必做版相同
+    T.copy(x_ub, Y[row0 : row0 + sub_M, col0 : col0 + block_N])
+```
+
+- `T.Pipelined(steps, num_stages=N)`：把循环体拆成 N 级流水，后端自动插入
+  MTE2 / VECTOR / MTE3 之间的事件同步；
+- `T.annotate_buffer_versions({x_ub: N})`：给 `x_ub` 分配 N 份，流水相邻阶段
+  读写不同副本。
+
+### 7.2 优化 B：固定核数（`sinh_simd_persistent.py`）
+
+grid 固定为设备 AIV 数，每个 core 用 `T.Persistent` 领 tile，多缓冲开在
+tile 循环上：
 
 ```python
 core_num = get_aiv_num()        # Ascend 950DT 上为 56
 with T.Kernel(core_num) as cid:
-    for tile in T.Persistent([num_tiles], core_num, cid):
-        ...
+    x_ub = T.alloc_shared((block_M, block_N), dtype)
+    T.annotate_buffer_versions({x_ub: num_stages})
+
+    for tile in T.Persistent([num_tiles], core_num, cid, num_stages=num_stages):
+        T.copy(X[...], x_ub)          # GM → UB
+        with T.SimdVF(): ...          # 计算
+        T.copy(x_ub, Y[...])          # UB → GM
 ```
 
 `get_aiv_num()` 是主机侧查询：`torch_npu.npu.get_device_properties(0).vector_core_num`；
@@ -470,95 +500,91 @@ with T.Kernel(core_num) as cid:
 def Persistent(domain, wave_size, index, group_size=8, num_stages=0)   # language/loop.py
 ```
 
-把 `domain`（这里是 tile 总数）按 `wave_size` 个 core 分波次：第 `w` 波第 `c` 个
-core 领取 `w * wave_size + c` 号 tile，末尾不足一波时用 if 守卫跳过，不会越界。
-这样一个算子只下发一次，block 数不再随规模增长。
+把 `domain`（tile 总数）按 `wave_size` 个 core 分波次：第 `w` 波第 `c` 个 core
+领取 `w * wave_size + c` 号 tile，末尾不足一波时用 if 守卫跳过，不会越界。
+`num_stages=N` 让第 i 个 tile 计算的同时预取第 i+1 个 tile，并把第 i-1 个
+tile 的搬出排在计算之后。
 
-### 7.2 优化 2：多缓冲
+### 7.3 UB 约束
 
-```python
-x_ub = T.alloc_shared((block_M, block_N), dtype)
-T.annotate_buffer_versions({x_ub: num_stages})
-
-for tile in T.Persistent([num_tiles], core_num, cid, num_stages=num_stages):
-    T.copy(X[...], x_ub)          # GM → UB
-    with T.SimdVF(): ...          # 计算，与必做版相同
-    T.copy(x_ub, Y[...])          # UB → GM
-```
-
-- `T.Persistent(..., num_stages=N)`：让第 i 个 tile 计算的同时预取第 i+1 个
-  tile，并把第 i-1 个 tile 的搬出排在计算之后；
-- `T.annotate_buffer_versions({x_ub: N})`：把一块 `x_ub` 扩成 N 份，按
-  `tile % N` 选版本，避免流水相邻阶段读写同一块内存。
-
-UB 账：`block_M × block_N × 4 B × num_stages ≤ 248 KiB`（SIMT 上下文另占 32 KiB）。
+`block_M × block_N × 4 B × num_stages ≤ 248 KiB`（SIMT 上下文另占 32 KiB）。
 `128×256` 一份就是 128 KiB，两份 256 KiB 超限，启动时报
-`dynamicShareMemSize is invalid`；所以 tile 缩到 `64×256`，两份共 128 KiB。
-脚本里对超限参数会直接抛 `ValueError`。
-
-### 7.3 与必做版的代码差异
-
-| 项 | 必做版 `sinh_simd.py` | 优化版 `sinh_simd_pipelined.py` |
-|---|---|---|
-| grid | `T.Kernel(m_num * n_num)`，32 个 block | `T.Kernel(core_num)`，固定 56 个 |
-| tile 归属 | 一个 block 一个 tile | `T.Persistent` 分波领取 |
-| UB | 单缓冲，就地计算 | `num_stages` 份，按 `tile % N` 轮换 |
-| tile 大小 | 128×256 | 默认 64×256（给多缓冲腾 UB） |
+`dynamicShareMemSize is invalid`；所以两个版本的 tile 都是 `64×256`，两份
+共 128 KiB。`sinh_simd_persistent.py` 对超限参数会直接抛 `ValueError`。
 
 ### 7.4 实测对比
 
-同一台 Ascend 950DT，1024×1024 fp32，1650 MHz。时间单位 us；AIV / vec /
-MTE2 / MTE3 取**最慢 core 的峰值**——56 个 block 里有一部分核心不干活，
-平均值会被空转核摊薄，峰值才代表关键路径：
+同一台 Ascend 950DT，1024×1024 fp32，1650 MHz，时间单位 us。AIV / vec /
+MTE2 / MTE3 取**最慢 core 的峰值**——block 数大于核数时每个核要跑多个 tile，
+平均值会把不同核的负载差异抹平，峰值才代表关键路径：
 
 | 配置 | block 数 | Task Duration | AIV 峰值 | vec 峰值 | MTE2 峰值 | MTE3 峰值 |
 |---|---|---|---|---|---|---|
 | 必做版 128×256，单缓冲 | 32 | 7.558 | 6.484 | 1.282 | 2.601 | 1.872 |
-| 优化 1：128×256，stages=1 | 56 | 6.461 | 5.898 | 1.281 | 2.527 | 1.681 |
-| 优化 1+2：64×256，stages=2 | 56 | 4.847 | 4.239 | 1.322 | 2.116 | 1.665 |
-| 优化 1+2：32×256，stages=2 | 56 | 4.843 | 4.278 | 1.051 | 2.482 | 1.059 |
+| A：多缓冲 64×256×2 | 32 | 5.900 / 6.645 | 5.232 / 5.565 | 1.322 | 2.499 / 2.890 | 1.845 / 2.046 |
+| B 单开：128×256，stages=1 | 56 | 6.461 | 5.898 | 1.281 | 2.527 | 1.681 |
+| A+B：64×256×2 | 56 | **4.847** | **4.239** | 1.322 | 2.116 | 1.665 |
 
 可以观察到的现象：
 
-1. 只做固定核数时收益不稳定：1024×1024 上 6.461 us（比必做版快约 15%），
-   但 AIV 峰值只低 9%，在 10% 的设备抖动范围内；换句话说，本设备上
-   “block 下发”本身不是主要瓶颈，硬件会自动用后续 block 填补前一个 block
-   的收尾；
-2. 两者都做后 Task 降到 4.847 us（−36%），AIV 峰值 4.239 us（−35%），
-   这才是稳定的收益来源；
-3. `32×256` 与 `64×256` 总时长几乎一样，但 MTE2 峰值从 2.116 涨到 2.482：
-   tile 变小后每次 DMA 数据量变碎，搬运开销抵消了收益，所以推荐
-   **64×256 / 2 级**；
-4. trace 里能看到重叠：第 0 个 tile 的 MTE2 还没结束，VECTOR 已经开始；
-   MTE3 与下一个 tile 的 MTE2 / VECTOR 交叠。
+1. 多缓冲单独看已经是实打实的提升：Task 7.558 → 5.900 / 6.645 us
+   （约 −13%~−22%），AIV 峰值 6.484 → 5.232 / 5.565；
+2. 但 A+B 更好：4.847 us（−36%），AIV 峰值 4.239 us（−35%）。原因是
+   1024×1024 下 A 仍是 32 个 block，只用 32 个核，另外 24 个核闲着；
+   A+B 把 tile 切成 64 个 64×256，铺到全部 56 个核上：48 个核各领 1 块
+   很快结束，最后只有 8 个核处理第二块，此时带宽竞争小，第二块跑得更快；
+3. B 单开（固定核数、单缓冲）没有稳定收益：1024 下 6.461 us 看似快 15%，
+   但 AIV 峰值只低 9%，在 10% 的设备抖动内；4096 下反而略慢（见下表）；
+4. A+B 把 tile 再切碎到 32×256，Task 4.843 us 与 64×256 基本一样，但
+   MTE2 峰值从 2.116 涨到 2.482：tile 变小后 DMA 变碎，搬运开销抵消了
+   收益，所以推荐 64×256 / 2 级。
 
-换到 4096×4096（必做版是 512 个 block，优化版固定 56 个）对比更清楚：
+换到 4096×4096（必做版和 A 都是 512 个 block，B/A+B 固定 56 个）：
 
 | 配置 | block 数 | Task Duration |
 |---|---|---|
 | 必做版 128×256，单缓冲 | 512 | 56.595 us |
-| 优化 1：128×256，stages=1 | 56 | 59.470 us |
-| 优化 1+2：64×256，stages=2 | 56 | 46.001 us（−19%） |
+| A：多缓冲 64×256×2 | 512 | 48.349 us（−15%） |
+| B 单开：128×256，stages=1 | 56 | 59.470 us（+5%） |
+| A+B：64×256×2 | 56 | **46.001 us（−19%）** |
 
-固定核数单开反而略慢（+5%，抖动范围内）：每个 core 内 tile 严格串行，
-丢掉了硬件跨 block 的收尾重叠；配上多缓冲后收益才显出来。所以两处优化要
-一起用。
+此时 A 和 A+B 都已经用满 56 个核，差距缩小到 5%（48.349 → 46.001），
+这部分就是固定核数省下的 block 下发开销。所以：
 
-注意：1024×1024 只有 64 个 tile，56 个 core 分两波（8 个核各领 2 个、
-48 个核各领 1 个），固定核数的结构收益要到 tile 数远大于核数时才体现。
+- **多缓冲是主要收益来源**，任何规模都有效；
+- **固定核数只在前者基础上做小幅优化**，单开甚至会变慢（下一节解释）。
+
 设备共享时时长有 10% 级抖动，比较看趋势，不要抠单次 Task Duration。
 
-### 7.5 动手
+### 7.5 为什么"只固定核数"会变慢
 
-1. 运行 `python sinh_simd_pipelined.py`，确认 PASS；
+单缓冲 + 固定核数把原来互相独立的 block 变成一个 block 内的串行循环，
+三个代价同时出现：
+
+1. **核内严格串行**：同一块 UB 上，第 i+1 个 tile 的 MTE2 必须等第 i 个
+   tile 的 MTE3 完成（WAR 依赖，set/wait flag 卡住），核内没有别的 tile
+   可以填补空档；而 block-per-tile 的写法里，block 之间独立，硬件可以把
+   前一个 block 的收尾和下一个 block 的启动叠起来；
+2. **失去动态负载均衡**：512 个 block 是"谁空谁上"，某个核慢一点不会拖住
+   整体；`T.Persistent` 按 wave 静态分配，最慢的核决定结束时间；
+3. **循环本身要花标量时间**：每轮索引计算 + 尾块守卫。4096×4096 下每核
+   平均标量时间从 0.157 us/block 涨到 0.574 us/tile，计算本来就短，
+   这点开销出现在关键路径上。
+
+而一旦加上多缓冲，第 1 条的串行被流水盖住，固定核数省下的下发开销才
+变成净收益（4096：48.349 → 46.001）。所以两处优化要一起用。
+
+### 7.6 动手
+
+1. 分别运行 `python sinh_simd_pipelined.py` 和
+   `python sinh_simd_persistent.py`，确认都打印 PASS；
 2. 用 `--block-m 128 --num-stages 1`（只开固定核数）和
-   `--block-m 32 --num-stages 2`（更碎 tile）各采一份 msprof，填一张自己的
-   对比表；
+   `--block-m 32 --num-stages 2`（更碎 tile）各采一份 msprof，和 A 版对比，
+   填一张自己的表；
 3. 解释 32×256 时 MTE2 峰值为什么升高；把 `num_stages` 加到 3 需要多少 UB，
    当前 tile 是否可行；
-4. 把输入换成 4096×4096（改脚本里的 `M, N`），对比必做版的 512 个 block 与
-   优化版的 56 个 block；参考值：56.595 / 59.470 / 46.001 us（对应 7.4 的表），
-   说明为什么固定核数要和多缓冲一起用。
+4. 把输入换成 4096×4096（改脚本里的 `M, N`），复现 7.4 的 56.595 / 48.349 /
+   59.470 / 46.001 us，并说明为什么固定核数要和多缓冲一起用。
 
 ---
 
@@ -729,8 +755,8 @@ SIMT 版是 `__simt_vf__`，可以对照检查自己的写法。
 5. **对账并解读**：CSV 与 `trace.json` 对账，填第 6.7 节的表；
 6. **选做 SIMT**：补全第五节的 TODO，用 `--mode simt` 跑通并再采一份数据，
    做两版对比；
-7. **拓展优化**：按第七节运行 `sinh_simd_pipelined.py`，比较固定核数与多缓冲
-   各自的效果；
+7. **拓展优化**：按第七节分别运行 `sinh_simd_pipelined.py` 与
+   `sinh_simd_persistent.py`，比较多缓冲、固定核数各自的效果；
 8. **写报告**：按 6.7 节和第 6.6 节的观察点组织结论。
 
 ---
@@ -779,6 +805,7 @@ SIMT 版是 `__simt_vf__`，可以对照检查自己的写法。
 - `tilelang/jit/kernel.py` —— `get_kernel_source()`；
 - `examples/ascend/example_per_token_cast_to_fp8.py` —— `T.Persistent` + 多缓冲的
   官方样例；
-- `sinh_simd_pipelined.py` —— 第七节固定核数 + 多缓冲的完整代码；
+- `sinh_simd_pipelined.py` —— 第七节多缓冲版的完整代码；
+- `sinh_simd_persistent.py` —— 第七节固定核数 + 多缓冲版的完整代码；
 - CANN 文档《msProf 工具》—— `msprof op`、`--aic-metrics`、各 CSV 字段；
 - `perf_data/` —— 本实验已采集的两份原始性能数据与对账说明。

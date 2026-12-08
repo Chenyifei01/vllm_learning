@@ -8,7 +8,8 @@
 - **学员入口**：`sinh_exercise.py`（填空，TODO 1~3 必做、TODO 4 选做）；
 - **必做**：fp32、tile 128×256、显式 SIMD（`T.SimdVF` + `T.simd.*`），参考实现见 `sinh_simd.py`；
 - **选做**：同样切分下的 SIMT 写法（`T.SimtVF` + `T.Parallel`），见 `sinh_simt.py`；
-- **拓展**：固定核数（`get_aiv_num` + `T.Persistent`）+ 多缓冲流水，见 `sinh_simd_pipelined.py`。
+- **拓展**：多缓冲（`sinh_simd_pipelined.py`）与固定核数 + 多缓冲
+  （`sinh_simd_persistent.py`），两版对照。
 
 `sinh_simd_2d.py` / `sinh_advanced.py` 保留了更早的 bf16 与多路线版本，供扩展阅读。
 
@@ -27,7 +28,8 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 | `sinh_simt.py` | 单 kernel 的 SIMT 写法：`T.SimtVF` + `T.Parallel`，就地计算，打印 PASS |
 | `sinh_exercise.py` | 学员填空文件：`--mode simd` 必做 TODO 1~3，`--mode simt` 选做 TODO 4 |
 | `sinh_exercise_answer.py` | 讲师标准答案：结构同 `sinh_exercise.py`，四个 TODO 已填好（勿下发给学员） |
-| `sinh_simd_pipelined.py` | 拓展：固定 56 个 AIV + `T.Persistent` + 多缓冲，可调 `--block-m/--num-stages` |
+| `sinh_simd_pipelined.py` | 拓展一：只做多缓冲（子块 + `T.Pipelined` + 多版本 UB），grid 不变，可调 `--sub-m/--num-stages` |
+| `sinh_simd_persistent.py` | 拓展二：固定 56 个 AIV + `T.Persistent` + 多缓冲，可调 `--block-m/--num-stages` |
 | `sinh_ordinary.py` | 普通写法：kernel 主体只写 `T.tile.exp/mul/sub`，不出现线程、lane、mask |
 | `run_prof.sh` | 一次性采集 SIMD / SIMT 两版的 CCE 源码 + msopprof 性能数据 |
 | `perf_data/` | 两份干净的 msopprof 原始采集（CSV + trace.json），附对账说明 |
@@ -52,16 +54,19 @@ python sinh_advanced.py
 python sinh_exercise.py --mode simd   # 必做
 python sinh_exercise.py --mode simt   # 选做
 
-# 4) 拓展：固定核数 + 多缓冲（64×256 tile、2 级缓冲为默认）
+# 4) 拓展一：只做多缓冲（64×256 子块、2 级流水）
 python sinh_simd_pipelined.py
-python sinh_simd_pipelined.py --block-m 128 --num-stages 1   # 只开固定核数
 
-# 5) 单文件对比：SIMD / SIMT / 普通 tile 写法（均为 rtol=atol=1e-5，打印 PASS）
+# 5) 拓展二：固定核数 + 多缓冲（64×256 tile、2 级缓冲为默认）
+python sinh_simd_persistent.py
+python sinh_simd_persistent.py --block-m 128 --num-stages 1   # 只开固定核数
+
+# 6) 单文件对比：SIMD / SIMT / 普通 tile 写法（均为 rtol=atol=1e-5，打印 PASS）
 python sinh_simd.py
 python sinh_simt.py
 python sinh_ordinary.py
 
-# 6) 完整精度报告（4 条实现 × 7 种分布，约 2 分钟）
+# 7) 完整精度报告（4 条实现 × 7 种分布，约 2 分钟）
 python test_sinh_accuracy.py
 ```
 
@@ -97,7 +102,10 @@ msprof op --output=msprof_simt --kernel-name=main_kernel \
   --aic-metrics=Default,PipeTimeline python sinh_exercise.py --mode simt
 
 msprof op --output=msprof_pipe --kernel-name=main_kernel \
-  --aic-metrics=Default,PipeTimeline python sinh_simd_pipelined.py --block-m 64 --num-stages 2
+  --aic-metrics=Default,PipeTimeline python sinh_simd_pipelined.py
+
+msprof op --output=msprof_persist --kernel-name=main_kernel \
+  --aic-metrics=Default,PipeTimeline python sinh_simd_persistent.py
 ```
 
 `--kernel-name` 必须给：进程里先跑的 `torch.randn` 会下发
@@ -126,15 +134,18 @@ SIMT 的 vector 占用反而更高：`float2` 运算按每线程 2 lane 执行�
 `vexp` 那样一次 64 lane，指令效率更低，这是它总时长更长的原因之一。
 设备共享时时长有 10% 级抖动，两版对比看趋势，不要抠单次绝对值。
 
-**拓展：固定核数 + 多缓冲**（`sinh_simd_pipelined.py`）把 grid 从
-`m_num × n_num` 个 block 固定成 56 个 AIV（`get_aiv_num()`），每个 core 用
-`T.Persistent` 领 tile；再用 `num_stages=2` 的多缓冲让搬入 / 计算 / 搬出重叠。
-tile 取 64×256（两份共 128 KiB UB）：Task Duration 7.558 → 4.847 us（−36%），
-AIV 峰值 6.484 → 4.239 us（−35%）。只开固定核数（128×256、stages=1）是
-6.461 us，收益主要来自多缓冲；tile 再碎到 32×256 总时长不变，但 MTE2 峰值
-从 2.116 涨到 2.482 us。4096×4096 上必做版（512 个 block）56.595 us，
-优化版 46.001 us（−19%），固定核数单开是 59.470 us，说明两处优化要一起用。
-详见实验文档第七节。
+**拓展一：只做多缓冲**（`sinh_simd_pipelined.py`）把每核 128×256 切成
+64×256 子块，用 `T.Pipelined` + 多版本 UB 让搬入 / 计算 / 搬出重叠，grid 不变：
+1024×1024 上 Task 7.558 → 5.900 / 6.645 us（−13%~−22%），4096×4096 上
+56.595 → 48.349 us（−15%）。
+
+**拓展二：固定核数 + 多缓冲**（`sinh_simd_persistent.py`）再把 grid 固定成
+56 个 AIV（`get_aiv_num()`），每个 core 用 `T.Persistent` 领 tile：
+1024×1024 上 4.847 us（−36%，AIV 峰值 6.484 → 4.239 us），4096×4096 上
+46.001 us（−19%）。只开固定核数（128×256、stages=1）没有稳定收益：
+1024 下 6.461 us 在抖动范围内，4096 下反而 59.470 us（+5%）——单缓冲把
+tile 串成严格串行，丢掉了硬件跨 block 的收尾重叠与动态负载均衡；多缓冲
+把这部分盖住之后，固定核数省下的下发开销才转为净收益。详见实验文档第七节。
 
 **采信前先对账**：同一个 OPPROF 目录里，`PipeUtilization.csv` 的
 `aiv_vec_time / aiv_mte2_time / aiv_mte3_time` 应与 `trace.json` 中
