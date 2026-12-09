@@ -1,0 +1,17 @@
+Loading tilelang libs from dev root: /home/y00936642/tilelang/build
+### vecadd
+[WARN]FormatFeatureList,feature_mgr.cpp:55:Do not support feature: AICORE_SHAPE, log is: It not support feature: AICORE_SHAPE!
+vecadd (simt, N=1073741824): 6578.80 us | 1958.55 GB/s
+2026-12-09 06:28:47  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `main` with `out_idx=-1`
+2026-12-09 06:28:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `main`
+[WARN]FormatFeatureList,feature_mgr.cpp:55:Do not support feature: AICORE_SHAPE, log is: It not support feature: AICORE_SHAPE!
+vecadd (simd, N=1073741824): 5290.38 us | 2435.53 GB/s
+### fp8 quant
+2026-12-09 06:29:02  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `per_token_cast` with `out_idx=[1, 2]`
+2026-12-09 06:29:15  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `per_token_cast`
+[WARN]FormatFeatureList,feature_mgr.cpp:55:Do not support feature: AICORE_SHAPE, log is: It not support feature: AICORE_SHAPE!
+fp8_quantization (simt, M=8192, N=8192): 201.28 us | 1677.43 GB/s
+2026-12-09 06:29:18  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `per_token_cast` with `out_idx=[1, 2]`
+2026-12-09 06:29:29  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `per_token_cast`
+[WARN]FormatFeatureList,feature_mgr.cpp:55:Do not support feature: AICORE_SHAPE, log is: It not support feature: AICORE_SHAPE!
+fp8_quantization (simd, M=8192, N=8192): 155.19 us | 2175.62 GB/s
