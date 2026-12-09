@@ -10,6 +10,9 @@
     python sinh_exercise_answer.py --mode simd
     python sinh_exercise_answer.py --mode simt
 
+    # 调试：打印 0 号 block 即将写回 GM 的 x_ub（输出很大，仅调试用）
+    python sinh_exercise_answer.py --print-ub
+
 运行成功会打印：
 
     PASS (rtol=1e-5, atol=1e-5): ...
@@ -24,7 +27,15 @@ LANES_FP32 = 64  # 2048-bit / 32-bit
 
 
 @tilelang.jit(out_idx=[-1])
-def sinh_kernel(M, N, block_M=128, block_N=256, mode="simd", dtype="float32"):
+def sinh_kernel(
+    M,
+    N,
+    block_M=128,
+    block_N=256,
+    mode="simd",
+    dtype="float32",
+    debug=False,
+):
     m_num = M // block_M
     n_num = N // block_N
     chunks = block_N // LANES_FP32
@@ -85,6 +96,13 @@ def sinh_kernel(M, N, block_M=128, block_N=256, mode="simd", dtype="float32"):
                         #         sinh(x) = (exp(x) - exp(-x)) * 0.5
                         x_ub[i, j] = (T.exp(xf) - T.exp(-xf)) * 0.5
 
+            # 调试：打印即将写回 GM 的 x_ub（就地计算后的结果）。
+            # 只在 0 号 block 打印，否则每个 block 都会输出一遍；
+            # 整块 128×256 = 32768 个元素，输出很大，调完记得关掉。
+            if debug:
+                if cid == 0:
+                    T.print(x_ub, msg="x_ub before UB->GM")
+
             # 3. 写回
             T.copy(
                 x_ub,
@@ -103,6 +121,11 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["simd", "simt"], default="simd")
+    parser.add_argument(
+        "--print-ub",
+        action="store_true",
+        help="打印 0 号 block 即将写回 GM 的 x_ub（输出很大，仅调试用）",
+    )
     parser.add_argument("--no-source", action="store_true")
     args = parser.parse_args()
 
@@ -110,7 +133,13 @@ if __name__ == "__main__":
     block_M, block_N = 128, 256
 
     kernel = sinh_kernel(
-        M, N, block_M, block_N, mode=args.mode, dtype="float32"
+        M,
+        N,
+        block_M,
+        block_N,
+        mode=args.mode,
+        dtype="float32",
+        debug=args.print_ub,
     )
 
     # 打印生成的 CCE：SIMD 版应看到 __simd_vf__ + simd_inst::*，

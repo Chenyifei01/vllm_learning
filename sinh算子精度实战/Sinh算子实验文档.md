@@ -770,6 +770,35 @@ print(kernel.get_kernel_source())   # tilelang/jit/kernel.py
 `get_kernel_source()` 返回后端的 CCE 源码，SIMD 版是 `__simd_vf__`，
 SIMT 版是 `__simt_vf__`，可以对照检查自己的写法。
 
+### 8.5 调试输出：`T.print`
+
+```python
+def print(obj=None, msg="")   # ascend/language/print.py
+```
+
+- `obj` 可以是 buffer（`local` / `shared` / `shared.dyn` / `global`）、PrimExpr，
+  或省略只打一条消息；
+- Ascend 上 kernel body 在每个 AI core 上各执行一次，buffer 打印是逐元素
+  `printf`，每条都带 `BlockIdx`，所以一般只在一个 block 里打开；
+- 打印 UB（`shared.dyn`）buffer 会按 flat index 输出全部元素。练习文件里的
+  `--print-ub` 在写回 GM 前打印 0 号 block 的 `x_ub`（128×256 = 32768 行），
+  对应代码：
+
+```python
+if debug:          # Python 编译期开关，关闭时不会生成打印代码
+    if cid == 0:   # 只让 0 号 block 打印
+        T.print(x_ub, msg="x_ub before UB->GM")
+```
+
+输出形如：
+
+```text
+[AIV Block 0/32] msg='x_ub before UB->GM' BlockIdx=0: buffer=x_ub, index=0,
+dtype=float32 value=-0.656604
+```
+
+打印完记得关掉：`T.print` 会让 kernel 变慢，不要带着它做性能采集。
+
 ---
 
 ## 九、实验步骤

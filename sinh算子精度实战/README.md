@@ -26,7 +26,7 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 | `sinh_advanced.py` | 进阶篇：fp32 + SIMD、bf16/fp32 + SIMT |
 | `sinh_simd.py` | 单 kernel 的显式 SIMD 写法：`T.SimdVF` + `T.simd.vld/vexp/vneg/vsub/vmuls/vsts` |
 | `sinh_simt.py` | 单 kernel 的 SIMT 写法：`T.SimtVF` + `T.Parallel`，就地计算，打印 PASS |
-| `sinh_exercise.py` | 学员填空文件：`--mode simd` 必做 TODO 1~3，`--mode simt` 选做 TODO 4 |
+| `sinh_exercise.py` | 学员填空文件：`--mode simd` 必做 TODO 1~3，`--mode simt` 选做 TODO 4；`--print-ub` 打印 x_ub 调试 |
 | `sinh_exercise_answer.py` | 讲师标准答案：结构同 `sinh_exercise.py`，四个 TODO 已填好（勿下发给学员） |
 | `sinh_simd_pipelined.py` | 拓展一：只做多缓冲（子块 + `T.Pipelined` + 多版本 UB），grid 不变，可调 `--sub-m/--num-stages` |
 | `sinh_simd_persistent.py` | 拓展二：固定 56 个 AIV + `T.Persistent` + 多缓冲，可调 `--block-m/--num-stages` |
@@ -53,6 +53,9 @@ python sinh_advanced.py
 # 3) 学员填空：`sinh_exercise.py` 里把 `...` 换成表达式后运行
 python sinh_exercise.py --mode simd   # 必做
 python sinh_exercise.py --mode simt   # 选做
+
+# 调试：打印 0 号 block 即将写回 GM 的 x_ub（32768 行，仅调试用）
+python sinh_exercise_answer.py --print-ub
 
 # 4) 拓展一：只做多缓冲（64×256 子块、2 级流水）
 python sinh_simd_pipelined.py
