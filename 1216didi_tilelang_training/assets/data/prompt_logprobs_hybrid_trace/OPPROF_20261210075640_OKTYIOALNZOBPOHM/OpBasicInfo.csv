@@ -1,0 +1,2 @@
+Op Name,Op Type,Task Duration(us),Block Dim,Mix Block Dim,Device Id,Pid,Current Freq,Rated Freq,
+_get_prompt_logprobs_tensor_ascend_kernel,vector,40.080002,56,NA,0,2883909,1650,1650,

@@ -24,11 +24,26 @@ assets/
 │       ├── triton/add.py       # Triton Add
 │       └── tilelang/add.py     # TileLang Ascend Add
 ├── data/
-│   ├── sinh_simd_4096/OPPROF_...            # SIMD 单缓冲 4096²
-│   ├── sinh_simd_pipelined_4096/OPPROF_...  # SIMD 多缓冲 4096²
-│   └── prompt_hybrid_ab.csv                 # 混合 vs 串行标量 A/B
+│   ├── sinh_simd_4096/OPPROF_...               # 纯 SIMD，单缓冲 4096²
+│   ├── sinh_simd_pipelined_4096/OPPROF_...     # 纯 SIMD，多缓冲 4096²
+│   ├── prompt_logprobs_hybrid_trace/OPPROF_... # SIMD+SimtVF 混合（有 Warp 事件）
+│   ├── prompt_logprobs_serial_trace/OPPROF_... # 同算子串行基线（无 Warp 事件）
+│   └── prompt_hybrid_ab.csv                    # 混合 vs 串行标量 A/B
 └── README.md
 ```
+
+## 你要的两类 trace
+
+| 类型 | 文件 |
+|---|---|
+| **纯 SIMD** | `data/sinh_simd_4096/OPPROF_20261210065354_SBOORAXDHUPMDJUL/trace.json` |
+| **SIMD/SIMT 混合** | `data/prompt_logprobs_hybrid_trace/OPPROF_20261210075640_OKTYIOALNZOBPOHM/trace.json` |
+| 同算子串行基线（对照） | `data/prompt_logprobs_serial_trace/OPPROF_20261210075742_JIVJXJMONBDJFPXA/trace.json` |
+
+- 混合 trace 里能看到 `Warp 0` / `Warp_0` / `thread_sort_index`（SIMT）；
+- 串行 trace 只有 `SCALAR / MTE2 / VECTOR / MTE3`，没有 Warp；
+- 这两份是同一个 prompt_logprobs kernel、同一 shape（N=4096，K=4096），
+  适合做同算子 A/B 截图；sinh 的纯 SIMD trace 是另一个算子的"无 SIMT"对照。
 
 ## 用 MindStudio 打开流水
 
@@ -49,8 +64,13 @@ assets/
 
 | 采集 | 版本 | Task Duration | Block Dim |
 |---|---|---:|---:|
-| `sinh_simd_4096` | SIMD 单缓冲 | 54.936 µs | 512 |
-| `sinh_simd_pipelined_4096` | SIMD 多缓冲 | **47.192 µs** | 512 |
+| `sinh_simd_4096` | 纯 SIMD 单缓冲 | 54.936 µs | 512 |
+| `sinh_simd_pipelined_4096` | 纯 SIMD 多缓冲 | **47.192 µs** | 512 |
+| `prompt_logprobs_hybrid_trace` | SIMD+SimtVF 混合 | 40.08 µs（msprof 单次） | 56 |
+| `prompt_logprobs_serial_trace` | 同算子串行基线 | 52.27 µs（msprof 单次） | 56 |
+
+> prompt 的两份是冷 L2 单次 launch，绝对时间和 `do_bench`
+> （24.58/35.35 µs）不同，**只用来看 trace 结构，不要拿来做性能表**。
 
 - 4096×4096 fp32，512 个 block，约 9 个 block/核；
 - 多缓冲版每个 block 再切 2 个 64×256 子块，约 18 轮/核；

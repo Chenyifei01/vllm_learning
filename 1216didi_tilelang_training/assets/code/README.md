@@ -9,6 +9,7 @@
 | `sinh_simd_pipelined.py` | 02/03 | `vllm_learning/sinh算子精度实战/sinh_simd_pipelined.py` | SIMD + `T.Pipelined` 多缓冲；`--print-ub` 调试开关 |
 | `prompt_logprobs_kernel.py` | 02 | `ops-tilelang/src/cann_ops_tilelang/sampling/prompt_logprobs_kernel.py` | 单 kernel、index-first、SIMD 主体 + SIMT 尾/gather |
 | `prompt_hybrid_bench.py` | 02 §2.2 | `1216didi_tilelang_training/tools/prompt_hybrid_bench.py` | 混合 vs 串行标量 A/B 复现脚本 |
+| `prompt_logprobs_trace.py` | 02/素材 | `1216didi_tilelang_training/assets/code/prompt_logprobs_trace.py` | 生成 hybrid/serial 的 msprof trace，供 MindStudio 打开 |
 | `example_vecadd.py` | 02 | `tilelang/examples/ascend/example_vecadd.py` | SIMD/SIMT + 多缓冲 vector add |
 | `example_per_token_cast_to_fp8.py` | 02 | `tilelang/examples/ascend/example_per_token_cast_to_fp8.py` | SIMD/SIMT FP8 per-token 量化 |
 | `flash_attention_core.py` | 07 | `tilelang/examples/ascend/flash_attention/core.py` | FlashAttention online softmax（Ascend 950） |

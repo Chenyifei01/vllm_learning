@@ -4,6 +4,38 @@
 流水图请在 MindStudio 里打开后截图。`dump/`（设备侧二进制）没有复制；
 需要更细的数据时用原始采集目录重采。
 
+## 你要的两类 trace
+
+| 类型 | 目录 | 说明 |
+|---|---|---|
+| **纯 SIMD** | `sinh_simd_4096/OPPROF_.../trace.json` | `sinh_simd.py`，只有 SCALAR/MTE2/VECTOR/MTE3，没有任何 SIMT/Warp 事件 |
+| **SIMD/SIMT 混合** | `prompt_logprobs_hybrid_trace/OPPROF_.../trace.json` | prompt_logprobs，SIMD 扫描 + `T.SimtVF` 尾/gather；trace 里有 `Warp 0` / `Warp_0` / `thread_sort_index` |
+| 同算子串行基线（可选对照） | `prompt_logprobs_serial_trace/OPPROF_.../trace.json` | 同一个 prompt_logprobs kernel，只把尾/gather 换成 `T.serial`；没有 Warp 事件 |
+| 纯 SIMD + 多缓冲 | `sinh_simd_pipelined_4096/OPPROF_.../trace.json` | 仍是纯 SIMD，只是开了多缓冲；用来对比流水重叠 |
+
+> 混合 vs 串行的 trace 是**同一个算子、同一个 shape**（N=4096，K=4096），
+> 最适合做 A/B 截图；sinh 的纯 SIMD trace 是另一个算子，用来展示"完全没有
+> SIMT"的对照。
+
+## prompt_logprobs 混合 vs 串行 trace
+
+| 目录 | 版本 | msprof Task Duration | Block Dim | trace 特征 |
+|---|---|---|---:|---:|---|
+| `prompt_logprobs_hybrid_trace/OPPROF_20261210075640_OKTYIOALNZOBPOHM` | SIMD+SimtVF | 40.08 µs | 56 | 有 `Warp 0` / `Warp_0` / `thread_sort_index` |
+| `prompt_logprobs_serial_trace/OPPROF_20261210075742_JIVJXJMONBDJFPXA` | SIMD+serial | 52.27 µs | 56 | 只有 SCALAR/MTE2/VECTOR/MTE3 |
+
+- 条件：Ascend 950DT，N=4096，K=4096，56 AIV；msprof 单次 launch（冷 L2），
+  所以绝对时间和 `do_bench` 的 24.58/35.35 µs 不同，**只用于看 trace 结构**。
+- 截图建议：同一时间轴，混合版能看到 SIMT/Warp 泳道；串行版这段工作在
+  SCALAR 泳道里。
+- 采集脚本：`assets/code/prompt_logprobs_trace.py --mode hybrid|serial`。
+- 采集命令：
+  ```bash
+  msprof op --output=... --kernel-name=_get_prompt_logprobs_tensor_ascend_kernel \
+    --aic-metrics=Default,PipeTimeline \
+    python assets/code/prompt_logprobs_trace.py --mode hybrid --n 4096 --k 4096
+  ```
+
 ## sinh 4096×4096（SIMD 单缓冲 vs SIMD 多缓冲）
 
 | 目录 | 版本 | 采集时间 | Task Duration | Block Dim |
