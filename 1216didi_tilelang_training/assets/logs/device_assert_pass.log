@@ -1,0 +1,4 @@
+/opt/venv/lib/python3.12/site-packages/tilelang/language/eager/builder.py:1066: UserWarning: Non-empty msg may slightly slow down the kernel
+  res = self.ir_gen.gen(builder)(*args, **kwargs)
+[demo] case=pass n=8 idx=5 before launch
+[demo] kernel returned: y=5.0

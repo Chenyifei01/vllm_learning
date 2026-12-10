@@ -1,0 +1,15 @@
+/opt/venv/lib/python3.12/site-packages/tilelang/language/eager/builder.py:1066: UserWarning: Non-empty msg may slightly slow down the kernel
+  res = self.ir_gen.gen(builder)(*args, **kwargs)
+[demo] case=fail n=8 idx=100 before launch
+[AIV Block 0/1] Device assert failed: index_out_of_range BlockIdx=0
+[AIV Block 0/1] [ASSERT] /opt/venv/lib/python3.12/site-packages/tilelang/3rdparty/../src/tl_templates/ascend/debug.h:284: void __asc_aicore::device_assert_fail_with_msg(const __gm__ char *): Assertion 'false' failed.
+Traceback (most recent call last):
+  File "/home/y00936642/vllm_learning/1216didi_tilelang_training/assets/code/device_assert_demo.py", line 53, in <module>
+    main()
+  File "/home/y00936642/vllm_learning/1216didi_tilelang_training/assets/code/device_assert_demo.py", line 48, in main
+    torch.npu.synchronize()
+  File "/opt/venv/lib/python3.12/site-packages/torch_npu/npu/utils.py", line 72, in synchronize
+    return torch_npu._C._npu_synchronize()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: npuSynchronizeDevice:../torch_npu/csrc/core/npu/NPUStream.cpp:565 NPU function error: device error type 3, error code is 507035
+[ERROR] 2026-12-10-11:30:19 (PID:2956395, Device:0, RankID:-1) ERR00100 PTA call acl api failed

@@ -29,6 +29,10 @@ assets/
 │   ├── prompt_logprobs_hybrid_trace/OPPROF_... # SIMD+SimtVF 混合（有 Warp 事件）
 │   ├── prompt_logprobs_serial_trace/OPPROF_... # 同算子串行基线（无 Warp 事件）
 │   └── prompt_hybrid_ab.csv                    # 混合 vs 串行标量 A/B
+├── logs/
+│   ├── device_assert_pass.log                  # T.device_assert 通过
+│   ├── device_assert_fail.log                  # T.device_assert 失败
+│   └── README.md
 └── README.md
 ```
 
