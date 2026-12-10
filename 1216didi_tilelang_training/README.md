@@ -45,7 +45,10 @@
 
 配套文件：
 
-- [`tools/`](tools/README.md)：今日复测脚本（SIMD/SIMT 对照、stage 扫描）；
+- [`assets/`](assets/README.md)：关键代码副本 + 原始 msprof 采集
+  （`trace.json` / `visualize_data.bin`，用 MindStudio 打开后截图）；
+- [`tools/`](tools/README.md)：今日复测脚本（SIMD/SIMT 对照、stage 扫描、
+  prompt_logprobs 混合 A/B）；
 - [`logs/today_simd_simt.log`](logs/today_simd_simt.log)、
   [`logs/today_pipeline_sweep.log`](logs/today_pipeline_sweep.log)：今日原始输出，
   和正文表格一一对应。

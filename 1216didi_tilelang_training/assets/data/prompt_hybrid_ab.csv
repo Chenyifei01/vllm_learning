@@ -1,0 +1,7 @@
+n,k,variant,time_us,speedup_vs_serial,note
+4096,1024,serial,17.57,1.000,"session 1, 3-round median, warmup=10 repeat=20"
+4096,1024,hybrid,8.01,2.194,"SimtVF tail/gather; outputs bitwise equal"
+4096,4096,serial,35.35,1.000,"session 1, 3-round median"
+4096,4096,hybrid,24.58,1.438,"session 1"
+4096,4096,serial_repeat,34.73,1.000,"session 2, repeat measurement"
+4096,4096,hybrid_repeat,26.06,1.333,"session 2; range 1.33-1.44x"
