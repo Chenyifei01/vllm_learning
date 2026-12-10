@@ -33,6 +33,7 @@
 | sinh 纯 SIMT | `sinh_simt.py` | 38–44 |
 | prompt_logprobs：行数分档 / UB 32 B 对齐（PR #99） | `ops-tilelang/src/cann_ops_tilelang/sampling/prompt_logprobs_kernel.py` | 15–22, 42–44 |
 | prompt_logprobs：单 kernel grid + SIMD 主体 + SIMT 尾/gather（PR #99） | 同上 | 53–112 |
+| prompt_logprobs 混合 vs 串行标量复现脚本 | `1216didi_tilelang_training/tools/prompt_hybrid_bench.py` | 全文 |
 | cache：SIMD 量化/打包 + SIMT 散射 | `ops-tilelang/src/cann_ops_tilelang/attention/cache_kernel.py` | 153–180 |
 | RoPE 快路径谓词与 stage 选择 | `ops-tilelang/src/cann_ops_tilelang/attention/rope_kernel.py` | 37–53 |
 | vecadd SIMD/SIMT 对照样例 | `tilelang/examples/ascend/example_vecadd.py` | 11–44 |
@@ -68,6 +69,17 @@
 | Ascend 性能测量指南 | `tilelang/.agents/skills/tilelang-ascend/SKILL.md` | §12 |
 
 ---
+
+### A.5 算法侧（第 07 章）
+
+| 内容 | 路径 | 说明 |
+|---|---|---|
+| FlashAttention online softmax | `tilelang/examples/ascend/flash_attention/core.py` | 主循环 397；`softmax` 102/178；`accumulate_output` 197 |
+| FlashMLA 稀疏 top-k | `tilelang/examples/ascend/flashmla/kernel.py` | `softmax_vf` 78；`load_metadata` 192；`gather_kv` 231；主循环 455 |
+| Sparse MLA（ops） | `ops-tilelang/src/cann_ops_tilelang/attention/sparse_mla_fwd_kernel.py` | NPU 稀疏 MLA；文档 `docs/sparse_mla_fwd/README.md` |
+| Fast Walsh-Hadamard | `ops-tilelang/src/cann_ops_tilelang/tensor/hadamard_transform_kernel.py` | paired 44；shuffle 70 |
+| online LSE | `ops-tilelang/src/cann_ops_tilelang/loss/impl/cross_entropy_counted.py` | `update_row_statistics` 19 |
+| online 统计（row） | `ops-tilelang/src/cann_ops_tilelang/loss/impl/cross_entropy_row.py` | `compute_online_statistics` 245 |
 
 ## B. 数据来源
 
@@ -160,6 +172,18 @@ SIMT 风格 grid（单波一核一块 / 多波连续块区间）、标量尾与 
 > `Ratio` 列按 PR 原表保留，口径以 PR 为准；它不是 before/after 的加速比
 > （加速比看"提升"列，例如 4096×4096 为 51.9/29.4≈1.77×）。
 
+**2026-12-10 同窗口 A/B（只改尾/gather 的执行方式）**：
+
+| N | K | SIMD+串行标量 | SIMD+SimtVF | 时间降幅 | 加速比 |
+|---:|---:|---:|---:|---:|---:|
+| 4096 | 1024 | 17.57 µs | **8.01 µs** | −54.4% | **2.19×** |
+| 4096 | 4096 | 35.35 µs | **24.58 µs** | −30.5% | **1.44×** |
+
+条件：Ascend 950DT，56 AIV，msprof，`warmup=10, repeat=20`，两变体交替
+3 轮取中位数；输出逐位相等。K=4096 第二次复测 34.73 → 26.06 µs（1.33×），
+区间 1.33–1.44×。复现：
+`tools/prompt_hybrid_bench.py --n 4096 --k 1024,4096`。
+
 ### B.5 屋顶参考（`roof-*`）
 
 | 来源 | 数据 |
@@ -186,6 +210,21 @@ SIMT 风格 grid（单波一核一块 / 多波连续块区间）、标量尾与 
 > 第 06 章的"为什么 DeepSeek 选 TileLang"分成两层：公开事实（上表）和工程推断
 > （负载需要显式控制、跨 NVIDIA/Ascend 复用、可改编译器）。讲课时建议明确区分，
 > 不要把推断说成 DeepSeek 官方声明。
+
+### B.7 算法侧数据（第 07 章）
+
+| 案例 | 数据 | 来源 | 口径 |
+|---|---|---|---|
+| FlashAttention MHA | 26.8 us / 320.1 TFLOPS vs Torch SDPA 28.94 us / 296.8 TFLOPS | `examples/ascend/flash_attention/README.md` | Ascend 950，BF16；同一算法实现对比 |
+| FlashAttention GQA | 3030 us / 362.8 TFLOPS vs Torch 2864 us / 383.9 TFLOPS | 同上 | Torch 快 1.06×，如实记录 |
+| FlashAttention backward | 6.418 ms / 428.3 TFLOPS vs 6.834 ms / 402.19 | 同上 | 实现优化，不是算法变化 |
+| FlashMLA prefill/decode | 405 / 362 TFLOPS | `examples/ascend/flashmla/README.md` | Ascend 950DT，CANN 9.3.0；无 dense baseline |
+| Sparse MLA（ops） | 121.2 us / 39.6 GB/s；98.2/92.6；129.6/73.9 | `docs/sparse_mla_fwd/README.md` | Ascend950DT；MTE2 98% |
+| FWHT | 53.07 us / 2528.88 GB/s / 83.09%；40.61/81.45；28.08/78.52 | `docs/hadamard_transform/README.md` | Ascend 950，BF16；无 dense baseline |
+| online LSE | 无对照表 | `tests/loss/test_cross_entropy.py:62` | 只有代码/原理 |
+
+> 第 07 章的原则：有 baseline 才谈加速比；没有 baseline 只谈复杂度削减和
+> 实测吞吐，不把算法因子当成实测加速比。
 
 ## C. 环境与版本
 
@@ -290,6 +329,10 @@ git show 443d22e:docs/tensor/embedding_grad_reduce.md \
 | P1 | stage 深度扫描（含回退） | 今日 vecadd 扫描 | −31% / +5% | 低 |
 | P1 | persistent + 多缓冲 | sinh 4096² | −19% | 中 |
 | P1 | SIMD 未命中清零 | embedding_lookup | 11×（all-miss） | 低 |
+| P1 | 算法侧：FlashAttention online softmax | 第 07 章 | 320.1 TFLOPS；1.08× vs SDPA | 中 |
+| P1 | 算法侧：FlashMLA 稀疏 top-k | 第 07 章 | 405/362 TFLOPS；KV 少 6.4× | 高 |
+| P2 | 算法侧：Fast Walsh-Hadamard | 第 07 章 | 83% roof；理论少 36.6× FLOPs | 中 |
+| P2 | 算法侧：online LSE | 第 07 章 | 原理/代码，无对照表 | 低 |
 | P2 | 计数 pass 瘦身 | embedding_grad_reduce | −4.7% | 中 |
 | P2 | 融合 SwiGLU + 量化 | swiglu_forward_kernel | 理论 0.94 GB/次 | 中 |
 | P2 | 融合量化 + 反量化 | per_token_cast_and_cast_back | 理论省 1/3 字节 | 中 |

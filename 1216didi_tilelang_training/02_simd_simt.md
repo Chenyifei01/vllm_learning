@@ -267,6 +267,88 @@ def _rows_per_block(topk_cnt: int) -> int:
 | `ramp_ub` | 预处理一次 | 所有行、所有块复用，避免重复生成 `[0..63]` |
 | prompt/token_index 搬运 | 批量 DMA | 一次一块，避免逐行小 DMA |
 
+### 2.2 对照实验：SIMD+SimtVF vs SIMD+串行标量
+
+> 这一节回答一个具体问题：**同一份 kernel，只把尾部/gather 从串行标量换成
+> `T.SimtVF`，到底快多少？** 代码、脚本、数据都在本仓库。
+
+#### 2.2.1 只改这一段
+
+**基线：SIMD 主体 + 串行标量尾/gather（没有 SimtVF）**
+
+```python
+for row_offset in T.serial(valid_rows):
+    for col in T.serial(topk_cnt % vector_length):
+        tc = tail_base + col
+        if token_index_ub[row_offset, tc] == prompt_tokens_ub[row_offset]:
+            match_ub[row_offset] = T.max(match_ub[row_offset], T.cast(tc, 'float32'))
+    row = row_base + row_offset
+    match_col = T.cast(match_ub[row_offset], 'int32')
+    if match_col >= 0:
+        output_ub[row_offset, 0] = logprobs[row, match_col]
+    else:
+        output_ub[row_offset, 0] = float('-inf')
+```
+
+**混合：SIMD 主体 + `T.SimtVF` 尾/gather（一行一线程）**
+
+```python
+with T.SimtVF(threads=rows_per_block):
+    row_offset = T.get_thread_binding()
+    if row_offset < valid_rows:
+        for col in T.serial(topk_cnt % vector_length):
+            tc = tail_base + col
+            if token_index_ub[row_offset, tc] == prompt_tokens_ub[row_offset]:
+                match_ub[row_offset] = T.max(match_ub[row_offset], T.cast(tc, 'float32'))
+        row = row_base + row_offset
+        match_col = T.cast(match_ub[row_offset], 'int32')
+        if match_col >= 0:
+            output_ub[row_offset, 0] = logprobs[row, match_col]
+        else:
+            output_ub[row_offset, 0] = float('-inf')
+```
+
+除了这 10 来行，index-first 搬运、SIMD 扫描、tile 大小、grid 完全相同。
+
+#### 2.2.2 实测（Ascend 950DT，同窗口交替 3 轮取中位数）
+
+| N | K | SIMD+串行标量 | SIMD+SimtVF | 时间降幅 | 加速比 |
+|---:|---:|---:|---:|---:|---:|
+| 4096 | 1024 | 17.57 µs | **8.01 µs** | **−54.4%** | **2.19×** |
+| 4096 | 4096 | 35.35 µs | **24.58 µs** | **−30.5%** | **1.44×** |
+
+条件：Ascend 950DT，56 AIV，msprof 后端，`warmup=10, repeat=20`，
+两个变体交替测量；输出逐位相等（`torch.equal=True`），无 NaN。
+K=1024 两次复测都约 2.2×；K=4096 第二次复测为 34.73 → 26.06 µs（1.33×），
+两次区间 **1.33–1.44×**（共享设备约 5% 漂移）。
+复现：
+
+```bash
+cd /home/y00936642/ops-tilelang
+python -u /home/y00936642/vllm_learning/1216didi_tilelang_training/tools/prompt_hybrid_bench.py \
+  --n 4096 --k 1024,4096
+```
+
+#### 2.2.3 为什么混合更快
+
+- SIMD 扫描部分两边完全一样，省不下时间；
+- 基线里每一行的尾部比较和 `logprobs[row, match_col]` gather 是**串行**的：
+  一行做完再做下一行；
+- `T.SimtVF(threads=rows_per_block)` 把每行映射到一个线程，行与行之间并行，
+  把这段标量延迟藏起来；
+- K 越小，标量 gather 在整块时间里占比越大，所以 K=1024 的收益（2.19×）
+  比 K=4096（1.44×）更明显。
+
+#### 2.2.4 口径说明
+
+- 这里的基线是"SIMD 主体 + 串行标量尾/gather"，**不是 100% SIMD**。
+  这个算子的 gather 是数据相关的标量地址，纯 SIMD 要么退化成标量，
+  要么把整行 `logprobs` 读进来做 mask select（流量更大）。所以问题不是
+  "SIMD 还是 SIMT"，而是"这段不规则工作串行做还是并行做"。
+- PR #99 自己的 SimtVF 改动在同 harness 下是 −8.3% / −3.9%
+  （12.0→11.0、30.6→29.4 µs）；本节的基线更"纯串行"，所以收益更大。
+  两组数据来自不同基线，**不要跨实验比较百分比**。
+
 ---
 
 ## 3. 混合模式二：计算与搬运分工

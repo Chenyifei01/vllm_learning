@@ -17,6 +17,7 @@
 | **减少冗余搬运** | 只搬必需字节，中间结果留在片上 | embedding_lookup 命中/未命中分流、单次命中行直写、融合量化 |
 | **SIMD/SIMT 混合** | 稠密规整用 SIMD，稀疏/尾块/散射用 SIMT | prompt_logprobs、cache_kernel、rope、sinh |
 | **加深流水** | 用多版本 UB 让 MTE2/VECTOR/MTE3 重叠 | sinh 多缓冲、persistent、rope/quant 的 stage 配置 |
+| **算法侧** | 换算法/换复杂度，而不是抠常数 | FlashAttention online softmax、FlashMLA 稀疏 top-k、FWHT |
 
 外加两类"放大器"：**persistent + 固定核数**、**按形状选 tile/算法**；
 以及一条底线：**先量屋顶，再谈优化**。
@@ -37,9 +38,10 @@
 | [03_pipeline.md](03_pipeline.md) | 多缓冲/persistent/手动流水、UB 预算、stage 扫描实测 | 30 min |
 | [04_other_levers_and_methodology.md](04_other_levers_and_methodology.md) | tile/核数/选路/编译器提示和测量方法论 | 20 min |
 | [06_why_tilelang.md](06_why_tilelang.md) | 同一个 Add 的 AscendC/Triton/TileLang 三语言对比，为什么 DeepSeek 选 TileLang | 20 min |
+| [07_algorithmic_optimizations.md](07_algorithmic_optimizations.md) | 算法侧：FlashAttention online softmax、FlashMLA 稀疏 top-k、FWHT、online LSE | 30 min |
 | [05_appendix.md](05_appendix.md) | 代码索引、原始数据来源、复现命令 | 查阅 |
 
-全程约 2.5 小时；如果只讲 60 分钟，建议保留 01 的两个 embedding 案例 + 02 的 prompt_logprobs 对比 + 03 的 sinh 流水表 + 06 的三语言对比。
+全程约 3 小时；如果只讲 60 分钟，建议保留 01 的两个 embedding 案例 + 02 的 prompt_logprobs 对比 + 03 的 sinh 流水表 + 06 的三语言对比；算法侧可只讲 07 的 FlashAttention 或 FlashMLA 一个案例。
 
 配套文件：
 
@@ -48,7 +50,7 @@
   [`logs/today_pipeline_sweep.log`](logs/today_pipeline_sweep.log)：今日原始输出，
   和正文表格一一对应。
 
-## 3. 一页纸结论（先看这 10 条）
+## 3. 一页纸结论（先看这 11 条）
 
 1. **先算账再改代码**：把"逻辑字节数"和"实际搬运字节数"分清楚。embedding_grad_reduce 的未命中行清零占总写流量的大头，优化它就比优化归约本身更值钱（1625.5 → 1383.3 µs，−15%）。
 2. **单次命中的行不要绕 fp32 累加器**：bf16/fp16 → fp32 → bf16/fp16 是恒等映射。去掉这趟绕行，全表 1183.5 → 993.7 µs（−16%），VEC 占用 53.9% → 14.1%。
@@ -56,10 +58,11 @@
 4. **融合的价值按字节算，不按 kernel 个数算**：SwiGLU 与 per-token 量化融合，H=7168、32768 token、bf16 中间态时，每次调用少搬约 **0.94 GB**（理论上）。
 5. **只清零该清零的行**：未命中行才需要显式写 0；命中行的第一次写已经初始化。全表零写 3.7 GB → 2.88 GB。
 6. **SIMD 与 SIMT 都在 vector pipe 上，但效率不同**：sinh 同一切分下 SIMD 7.558 µs vs SIMT 10.153 µs；今天复测 vecadd SIMD 5290 µs vs SIMT 6579 µs（+19.6%），FP8 量化 SIMD 155.19 µs vs SIMT 201.28 µs（+22.9%）。
-7. **混合编程的典型分工**：SIMD 扫稠密主体（64/128 lane），SIMT 处理尾块、逐行 gather/scatter、短行输出。prompt_logprobs 的"SIMD 扫 topk 主体 + SIMT 补尾部并取 logprob"就是模板；PR #99 实测 4096×4096 从 51.9 → 29.4 µs（−43%），其中 index-first 让 MTE2 流量减半。
+7. **混合编程的典型分工**：SIMD 扫稠密主体（64/128 lane），SIMT 处理尾块、逐行 gather/scatter、短行输出。prompt_logprobs 的"SIMD 扫 topk 主体 + SIMT 补尾部并取 logprob"就是模板；PR #99 实测 4096×4096 从 51.9 → 29.4 µs（−43%），其中 index-first 让 MTE2 流量减半。同一 kernel 只把串行尾/gather 换成 `T.SimtVF`：4096×1024 17.57 → 8.01 µs（2.19×），4096×4096 35.35 → 24.58 µs（1.44×，复测 1.33×）。
 8. **多缓冲是流水里最稳的收益**：sinh 三组单变量对照都是 −21%~−28%；但更深的 stage 不一定更好——embedding_grad_reduce 的"两拍读前瞻"实测反而慢 4.97%。
 9. **固定核数要建在多缓冲之上**：sinh 1024² 上单开 persistent 无收益，64×256 小 tile 单缓冲还慢 8%；4096² 下与多缓冲组合才有 46.001 vs 48.349 µs（−5%）的净收益。
 10. **测量本身就是调优的一部分**：同一份 sinh 代码上午 7.558 µs、中午 6.040 µs（差 20%）。只在同一采集窗口内做 A/B，msprof 的 CSV 与 trace 要对账，否则会得出错误结论。
+11. **算法侧省的是数量级，tile/流水省的是常数**：FlashAttention 把 attention 矩阵的 HBM 流量从 O(N²) 降到 O(N)；FlashMLA 只读 top-k（prefill 640/4096 ≈ 6.4×）；FWHT 把 O(D²) 降到 O(D log D)（D=128 约 36.6× 更少 FLOPs）。有 baseline 才谈加速比，没有就谈复杂度和实测吞吐。
 
 ### 3.1 效果速查表
 
@@ -75,6 +78,8 @@
 | SIMD vs SIMT | vecadd 2^30 | 6578.80 → 5290.38 µs | +19.6% | 02 |
 | SIMD vs SIMT | FP8 量化 8192² | 201.28 → 155.19 µs | +22.9% | 02 |
 | SIMD+SIMT 混合（index-first + SimtVF 尾/gather） | prompt_logprobs 4096×4096 | 51.9 → 29.4 µs | **−43%** | 02 |
+| 混合 vs SIMD+串行标量 | prompt_logprobs 4096×1024 | 17.57 → 8.01 µs | **2.19×** | 02 |
+| 混合 vs SIMD+串行标量 | prompt_logprobs 4096×4096 | 35.35 → 24.58 µs | **1.44×**（复测 1.33×） | 02 |
 | 单次命中行直写 | embedding_grad_reduce 全表 | 1183.5 → 993.7 µs | −16% | 01 |
 | 只清零未命中行 | embedding_grad_reduce 全表 | 1625.5 → 1383.3 µs | −15% | 01 |
 | 计数 pass 跳过 token scatter | embedding_grad_reduce 全表 | 997.76 → 950.91 µs | −4.70% | 01 |
@@ -127,4 +132,6 @@ for mod in (bench_mod, msprof_mod, torch_bench_mod):
 3. 02 章先讲硬件模型，再放 sinh/vecadd/FP8 三组对照，最后讲混合编程的三种分工。
 4. 03 章先讲 `T.Pipelined + annotate_buffer_versions` 的最小闭包，再讲 sinh 的受控表，最后用反例收尾。
 5. 04 章当作"工具箱 + 避坑指南"，不展开全部代码。
-6. 每章末尾的"检查清单"可以直接当课后练习。
+6. 06 章用同一个 Add 的三语言对比回答"为什么不是 AscendC/Triton"，控制力/生产力/硬件覆盖三张表讲清楚。
+7. 07 章按"复杂度 → 代码 → 实测/削减因子"讲；时间不够就只讲 FlashAttention 或 FlashMLA 一个案例，并强调"有 baseline 才谈加速比"。
+8. 每章末尾的"检查清单"可以直接当课后练习。
