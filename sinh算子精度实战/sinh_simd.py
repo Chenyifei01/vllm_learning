@@ -71,17 +71,28 @@ def sinh_kernel(M, N, block_M, block_N, dtype="float32"):
 
 
 if __name__ == "__main__":
+    import argparse
+
     import torch
     import torch_npu  # noqa: F401  (注册 npu 设备)
 
-    M, N = 1024, 1024
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--m", type=int, default=4096)
+    parser.add_argument("--n", type=int, default=4096)
+    parser.add_argument("--no-source", action="store_true")
+    args = parser.parse_args()
+
+    M, N = args.m, args.n
     block_M, block_N = 128, 256
+    if M % block_M or N % block_N:
+        raise ValueError(f"M/N must be multiples of {block_M}/{block_N}, got {M}x{N}")
 
     kernel = sinh_kernel(M, N, block_M, block_N, dtype="float32")
 
     # 打印后端生成的 CCE kernel 源码（SIMD 版：显式 simd_inst::* 指令）
-    print("=" * 60, "CCE source (SIMD)", "=" * 60)
-    print(kernel.get_kernel_source())
+    if not args.no_source:
+        print("=" * 60, "CCE source (SIMD)", "=" * 60)
+        print(kernel.get_kernel_source())
 
     x = torch.randn(M, N, dtype=torch.float32, device="npu")
     y = kernel(x)

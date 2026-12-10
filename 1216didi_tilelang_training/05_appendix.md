@@ -77,6 +77,9 @@
 - 摘要：`sinh算子精度实战/README.md`；
 - 原始采集：`sinh算子精度实战/perf_data/`、`msprof_*/OPPROF_*/`；
 - 环境：Ascend 950DT，CANN 9.3.0，1650 MHz，1024×1024 fp32（4096² 另测）。
+- 2026-12-10 另采 4096² 的 SIMD / SIMD 多缓冲流水两份：54.936 / 47.192 µs，
+  512 个 block，见 `perf_data/simd_4096/` 与 `perf_data/simd_pipelined_4096/`；
+  与 1024 表不是同一窗口。
 
 关键表：
 
@@ -226,9 +229,8 @@ python sinh_simd_persistent.py
 msprof 采集命令见 `sinh算子精度实战/README.md`（`msprof op --output=...
 --kernel-name=main_kernel --aic-metrics=Default,PipeTimeline ...`）。
 
-> 注意：当前工作区的 `sinh_simd_pipelined.py` 在搬出前有一行调试用
-> `if cid == 0: T.print(x_ub, ...)`；采性能前先注释掉，否则时延会明显变差
-> （03 章 §1.1 有说明）。
+> `sinh_simd_pipelined.py` 的调试打印已改为 `--print-ub` 开关，默认关闭；
+> 采性能时不要加该开关（03 章 §1.1 有说明）。
 
 ### D.4 ops-tilelang 性能回归
 

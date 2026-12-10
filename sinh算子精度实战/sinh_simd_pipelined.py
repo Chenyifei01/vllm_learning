@@ -30,11 +30,16 @@ def sinh_kernel(
     sub_M=64,
     num_stages=2,
     dtype="float32",
+    print_ub=False,
 ):
     m_num = M // block_M
     n_num = N // block_N
     steps = block_M // sub_M
     chunks = block_N // LANES_FP32
+    if M % block_M or N % block_N or block_M % sub_M:
+        raise ValueError(
+            f"expect M%{block_M}==0, N%{block_N}==0, block_M%{sub_M}==0, got {M}x{N}"
+        )
 
     @T.prim_func
     def main(
@@ -73,7 +78,10 @@ def sinh_kernel(
                             )
                             T.simd.vsts(x_ub[r, c * LANES_FP32], out, m32)
 
-                # 3. 搬出第 s 个子块
+                # 3. 搬出第 s 个子块（--print-ub 时才打印，避免污染性能采集）
+                if print_ub:
+                    if cid == 0:
+                        T.print(x_ub, msg="x_ub before UB->GM")
                 T.copy(
                     x_ub,
                     Y[row0 : row0 + sub_M, col0 : col0 + block_N],
@@ -89,12 +97,15 @@ if __name__ == "__main__":
     import torch_npu  # noqa: F401  (注册 npu 设备)
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--m", type=int, default=4096)
+    parser.add_argument("--n", type=int, default=4096)
     parser.add_argument("--sub-m", type=int, default=64)
     parser.add_argument("--num-stages", type=int, default=2)
+    parser.add_argument("--print-ub", action="store_true")
     parser.add_argument("--no-source", action="store_true")
     args = parser.parse_args()
 
-    M, N = 1024, 1024
+    M, N = args.m, args.n
     block_M, block_N = 128, 256
 
     kernel = sinh_kernel(
@@ -105,6 +116,7 @@ if __name__ == "__main__":
         sub_M=args.sub_m,
         num_stages=args.num_stages,
         dtype="float32",
+        print_ub=args.print_ub,
     )
 
     if not args.no_source:

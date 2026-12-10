@@ -59,6 +59,12 @@ Ascend 950 的 UB 是 248 KiB，开 `T.SimtVF` 时另有 32 KiB 线程上下文�
 `sinh算子精度实战` 把优化拆成两个递进版本，并在一轮采集窗口内做了单变量对照。
 基线是 1024×1024 fp32、必做版 128×256 单缓冲。
 
+> 两个 SIMD 脚本现在默认 4096×4096（512 个 block，约 9 个 block/核），
+> 为的是让流水图有多轮迭代；复现下面的 1024 表要加 `--m 1024 --n 1024`。
+> 4096 的 SIMD / 多缓冲流水采集在 `perf_data/simd_4096/` 与
+> `perf_data/simd_pipelined_4096/`（54.936 / 47.192 µs，2026-12-10），
+> 与 1024 表不是同一窗口，不要混算。
+
 ### 1.1 只做多缓冲（`sinh_simd_pipelined.py`）
 
 ```python
@@ -71,9 +77,8 @@ for s in T.Pipelined(steps, num_stages=num_stages):  # steps = 128//64 = 2
     T.copy(x_ub, Y[row0 : row0 + sub_M, col0 : col0 + block_N])
 ```
 
-> 当前工作区的 `sinh_simd_pipelined.py` 在搬出前加了一行调试用的
-> `if cid == 0: T.print(x_ub, ...)`。它会打印整块 UB、显著影响时延；
-> 材料里的 4.754 µs 是**不带这行打印**的版本。采性能前先注释掉。
+> `sinh_simd_pipelined.py` 的调试打印已放在 `--print-ub` 开关后面，默认关闭；
+> 材料里的 4.754 µs 是不开打印的版本。采性能时不要加 `--print-ub`。
 
 ### 1.2 固定核数 + 多缓冲（`sinh_simd_persistent.py`）
 

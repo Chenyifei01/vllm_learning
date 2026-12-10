@@ -43,6 +43,10 @@ fp32 exp 公式，差别只在“谁来做分 lane”。
 
 ## 快速开始
 
+> `sinh_simd.py` 与 `sinh_simd_pipelined.py` 的默认形状已改为 **4096×4096**
+> （512 个 block，约 9 个 block/核，流水图有多轮迭代）。复现下面 1024×1024
+> 的受控表时显式加 `--m 1024 --n 1024`。
+
 ```bash
 # 1) 基础篇：原始测试形态 [8,2048]、U(-3,3)
 python sinh_simd_2d.py
@@ -136,6 +140,10 @@ SIMT 版**不是**没有 vector 时间：它的计算同样由 vector pipe 承�
 SIMT 的 vector 占用反而更高：`float2` 运算按每线程 2 lane 执行，`expf` 也不像
 `vexp` 那样一次 64 lane，指令效率更低，这是它总时长更长的原因之一。
 设备共享时时长有 10% 级抖动，两版对比看趋势，不要抠单次绝对值。
+
+4096×4096 的 SIMD / SIMD 多缓冲流水采集已放在 `perf_data/simd_4096/` 与
+`perf_data/simd_pipelined_4096/`（54.936 / 47.192 us，512 个 block，
+约 9 个 block/核；流水图有多轮迭代）。
 
 **拓展一：只做多缓冲**（`sinh_simd_pipelined.py`）把每核 128×256 切成
 64×256 子块，用 `T.Pipelined` + 多版本 UB 让搬入 / 计算 / 搬出重叠，grid 不变。
