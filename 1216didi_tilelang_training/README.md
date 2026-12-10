@@ -21,6 +21,9 @@
 外加两类"放大器"：**persistent + 固定核数**、**按形状选 tile/算法**；
 以及一条底线：**先量屋顶，再谈优化**。
 
+如果听众问"为什么不用 AscendC / Triton"，直接翻到 [06 章](06_why_tilelang.md)：
+同一个 Add 的三种写法、代码量/控制力/硬件覆盖对比，以及 DeepSeek MLA 的证据。
+
 > 交付约束提醒：本材料推荐的融合与流水模式都以"单 kernel 内完成"为目标
 > （或最多 2 个 kernel）；cross-entropy 的多轮 reduce 只作为"按形状选路"
 > 的参考，不要照搬多 kernel 编排。详见 01 章 §4.4。
@@ -33,9 +36,10 @@
 | [02_simd_simt.md](02_simd_simt.md) | SIMD/SIMT 模型、纯 SIMD vs 纯 SIMT 实测、3 种混合模式 | 30 min |
 | [03_pipeline.md](03_pipeline.md) | 多缓冲/persistent/手动流水、UB 预算、stage 扫描实测 | 30 min |
 | [04_other_levers_and_methodology.md](04_other_levers_and_methodology.md) | tile/核数/选路/编译器提示和测量方法论 | 20 min |
+| [06_why_tilelang.md](06_why_tilelang.md) | 同一个 Add 的 AscendC/Triton/TileLang 三语言对比，为什么 DeepSeek 选 TileLang | 20 min |
 | [05_appendix.md](05_appendix.md) | 代码索引、原始数据来源、复现命令 | 查阅 |
 
-全程约 2 小时；如果只讲 60 分钟，建议保留 01 的两个 embedding 案例 + 02 的 sinh/vecadd/prompt_logprobs 对比 + 03 的 sinh 流水表。
+全程约 2.5 小时；如果只讲 60 分钟，建议保留 01 的两个 embedding 案例 + 02 的 prompt_logprobs 对比 + 03 的 sinh 流水表 + 06 的三语言对比。
 
 配套文件：
 

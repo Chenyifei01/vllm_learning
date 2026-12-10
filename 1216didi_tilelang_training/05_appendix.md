@@ -39,7 +39,19 @@
 | FP8 量化 SIMD/SIMT 对照样例 | `tilelang/examples/ascend/example_per_token_cast_to_fp8.py` | 17–170 |
 | FP8 样例的 fragment layout 与 latency 注解 | 同上 | 60–70, 132 |
 
-### A.3 流水（第 03 章）
+### A.3 选型对比（第 06 章）
+
+| 内容 | 路径 | 说明 |
+|---|---|---|
+| AscendC Add 样例 | `cann/ops-math/examples/add_example/` | device kernel `op_kernel/add_example.h`（125 行）、入口 38 行、host tiling 158 行、op def 54 行、infershape 47 行 |
+| Triton Add | Triton 官方 vector-add 教程 | 约 20 行（kernel + launcher） |
+| TileLang Ascend Add | `tilelang/examples/ascend/example_vecadd.py` | 完整可跑版；核心 kernel 约 25 行 |
+| TileLang CUDA Add | `tilelang/examples/elementwise/example_elementwise_add.py` | CUDA backends 的同类写法 |
+| DeepSeek MLA 性能说明 | `tilelang/examples/deepseek_mla/README.md` | ~80 行 Python，性能对齐 FlashMLA，超过 FlashInfer/Triton |
+| DeepSeek V3.2 稀疏 MLA | `tilelang/examples/deepseek_v32/README.md` | pipelined 版本接近 600 TFLOPs（H800） |
+| A2/A3 DeepSeek V4 | `tilelang-ascend/examples/deepseek_v4/` | A2/A3 生态仓里的 DS 算子示例 |
+
+### A.4 流水（第 03 章）
 
 | 内容 | 路径 | 行 |
 |---|---|---|
@@ -157,6 +169,21 @@ SIMT 风格 grid（单波一核一块 / 多波连续块区间）、标量尾与 
 
 ---
 
+### B.6 选型证据（第 06 章）
+
+| 结论 | 来源 |
+|---|---|
+| TileLang MLA 约 80 行 Python，性能与 FlashMLA 相当，明显超过 FlashInfer/Triton | `tilelang/examples/deepseek_mla/README.md` |
+| V3.2 sparse MLA pipelined 版本接近 600 TFLOPs（H800 SXM） | `tilelang/examples/deepseek_v32/README.md` |
+| V3.2 backward / top-k / V4 operators 等在 TileLang release notes 中 | `tilelang/README.md`（Latest News） |
+| AscendC Add 样例核心文件约 420 行（device kernel 约 125 行） | `cann/ops-math/examples/add_example/` 行数统计 |
+| A2/A3 有 DeepSeek V4 示例 | `tilelang-ascend/examples/deepseek_v4/` |
+| TileLang 多后端：CUDA/HIP/Ascend 950；A2/A3 走生态仓 | `tilelang/README.md` 支持表 |
+
+> 第 06 章的"为什么 DeepSeek 选 TileLang"分成两层：公开事实（上表）和工程推断
+> （负载需要显式控制、跨 NVIDIA/Ascend 复用、可改编译器）。讲课时建议明确区分，
+> 不要把推断说成 DeepSeek 官方声明。
+
 ## C. 环境与版本
 
 | 项 | 值 |
@@ -256,6 +283,7 @@ git show 443d22e:docs/tensor/embedding_grad_reduce.md \
 | P0 | 多缓冲 + `T.Pipelined` | sinh E0→E1 | −21% | 低 |
 | P0 | 单次命中行直写（去掉 fp32 绕行） | embedding_grad_reduce | −16% | 中 |
 | P0 | 纯 SIMD vs 纯 SIMT | sinh / vecadd / FP8 | 20%~34% | 低 |
+| P0 | 三语言 Add 对比 + 选型 | 第 06 章 | 代码量/控制力/硬件覆盖 | 低 |
 | P1 | 只清零未命中行 | embedding_grad_reduce | −15% | 低 |
 | P1 | stage 深度扫描（含回退） | 今日 vecadd 扫描 | −31% / +5% | 低 |
 | P1 | persistent + 多缓冲 | sinh 4096² | −19% | 中 |
