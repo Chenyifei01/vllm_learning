@@ -339,15 +339,65 @@ python -u /home/y00936642/vllm_learning/1216didi_tilelang_training/tools/prompt_
 - K 越小，标量 gather 在整块时间里占比越大，所以 K=1024 的收益（2.19×）
   比 K=4096（1.44×）更明显。
 
-#### 2.2.4 口径说明
+#### 2.2.4 如果强制纯 SIMD：整行读 + mask select
 
-- 这里的基线是"SIMD 主体 + 串行标量尾/gather"，**不是 100% SIMD**。
-  这个算子的 gather 是数据相关的标量地址，纯 SIMD 要么退化成标量，
+同一算子、同一 shape，再做一个**没有 SimtVF、也没有串行标量 gather**的
+纯 SIMD 版本：把整行 `logprobs` 读进 UB，用 SIMD 比较+选择取出
+`match_col` 位置的值。
+
+```python
+for row_offset in T.serial(valid_rows):
+    row = row_base + row_offset
+    match_col = T.cast(match_ub[row_offset], 'int32')
+    if match_col >= 0:
+        T.copy(logprobs[row, 0:topk_cnt], val_ub)      # 整行读入 UB
+        with T.SimdVF():
+            mask = T.simd.pset(32)
+            target = T.simd.vdup(match_col, T.int32, mask)
+            acc = T.simd.alloc_var(T.float32)
+            acc = T.simd.vdup(0.0, T.float32, mask)
+            for c in T.serial(topk_cnt // vector_length):
+                vals = T.simd.vld(val_ub[c * vector_length])
+                pos = T.simd.vci(c * vector_length, T.int32)
+                eq = T.simd.vcmp(pos, target, mask, op='eq')
+                acc = T.simd.vadd(
+                    acc,
+                    T.simd.vsel(vals, T.simd.vdup(0.0, T.float32, mask), eq),
+                    mask,
+                )
+            T.simd.vsts(output_ub[row_offset, 0],
+                        T.simd.vcadd(acc, mask), mask, dist='ONEPT_B32')
+```
+
+实测（N=4096，K=4096，同窗口）：
+
+| 版本 | do_bench | msprof 单次 | trace 特征 |
+|---|---:|---:|---|
+| 纯 SIMD（整行读 + mask select） | **75.55 µs** | 81.68 µs | 0 Warp；VECTOR 910 / MTE2 790 |
+| SIMD+SimtVF 混合 | **23.88 µs** | 40.08 µs | Warp/SIMT 事件 106 个 |
+
+纯 SIMD 慢 **3.16×**。原因：
+
+- 为了避开数据相关标量 gather，它必须把每行 K×4 B 的 `logprobs` 整行搬进
+  UB（K=4096 时每行 16 KiB），MTE2 流量暴涨；
+- 还要对每个 64-lane chunk 做一次 compare/select，VECTOR 事件从 130 涨到 910；
+- trace 里确实没有 Warp，但省下的 SIMT 并行被"整行读 + 全量比较"吃回去了。
+
+**结论**：这个算子的 gather 是数据相关标量地址，纯 SIMD 可以写，但不划算；
+用 `T.SimtVF` 让每行一个线程做标量 gather，才是同功能下更优的实现。
+trace 文件见 `assets/data/prompt_logprobs_pure_simd_trace/` 与
+`assets/data/prompt_logprobs_hybrid_trace/`。
+
+#### 2.2.5 口径说明
+
+- 2.2.2 的基线是"SIMD 主体 + 串行标量尾/gather"，**不是 100% SIMD**；
+  2.2.4 才是真正的纯 SIMD 同功能版本。
+- 这个算子的 gather 是数据相关的标量地址，纯 SIMD 要么退化成标量，
   要么把整行 `logprobs` 读进来做 mask select（流量更大）。所以问题不是
-  "SIMD 还是 SIMT"，而是"这段不规则工作串行做还是并行做"。
+  "SIMD 还是 SIMT"，而是"这段不规则工作串行做、纯 SIMD 做、还是 SIMT 并行做"。
 - PR #99 自己的 SimtVF 改动在同 harness 下是 −8.3% / −3.9%
   （12.0→11.0、30.6→29.4 µs）；本节的基线更"纯串行"，所以收益更大。
-  两组数据来自不同基线，**不要跨实验比较百分比**。
+  三组数据来自不同基线，**不要跨实验比较百分比**。
 
 ---
 

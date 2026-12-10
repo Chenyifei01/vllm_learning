@@ -32,18 +32,21 @@ assets/
 └── README.md
 ```
 
-## 你要的两类 trace
+## 你要的两类 trace（同算子）
 
 | 类型 | 文件 |
 |---|---|
-| **纯 SIMD** | `data/sinh_simd_4096/OPPROF_20261210065354_SBOORAXDHUPMDJUL/trace.json` |
-| **SIMD/SIMT 混合** | `data/prompt_logprobs_hybrid_trace/OPPROF_20261210075640_OKTYIOALNZOBPOHM/trace.json` |
-| 同算子串行基线（对照） | `data/prompt_logprobs_serial_trace/OPPROF_20261210075742_JIVJXJMONBDJFPXA/trace.json` |
+| **同算子纯 SIMD** | `data/prompt_logprobs_pure_simd_trace/OPPROF_20261210081836_WTCNWUZYPQJGRJQC/trace.json` |
+| **同算子 SIMD/SIMT 混合** | `data/prompt_logprobs_hybrid_trace/OPPROF_20261210075640_OKTYIOALNZOBPOHM/trace.json` |
+| 同算子串行标量基线（对照） | `data/prompt_logprobs_serial_trace/OPPROF_20261210075742_JIVJXJMONBDJFPXA/trace.json` |
+| 另一个算子的纯 SIMD 示例 | `data/sinh_simd_4096/OPPROF_20261210065354_SBOORAXDHUPMDJUL/trace.json` |
 
-- 混合 trace 里能看到 `Warp 0` / `Warp_0` / `thread_sort_index`（SIMT）；
-- 串行 trace 只有 `SCALAR / MTE2 / VECTOR / MTE3`，没有 Warp；
-- 这两份是同一个 prompt_logprobs kernel、同一 shape（N=4096，K=4096），
-  适合做同算子 A/B 截图；sinh 的纯 SIMD trace 是另一个算子的"无 SIMT"对照。
+- 纯 SIMD trace：**0 个 Warp 事件**；为了避开数据相关 gather，整行
+  `logprobs` 读入 UB 做 mask select，VECTOR 910 / MTE2 790 个事件；
+- 混合 trace：106 个 `Warp`/SIMT 事件；
+- 串行 trace：0 个 Warp 事件，尾/gather 走 `T.serial`；
+- 前三个是同一个 prompt_logprobs kernel、同一 shape（N=4096，K=4096），
+  输出逐位相等，适合做同功能 A/B 截图；sinh 的纯 SIMD 是另一个算子。
 
 ## 用 MindStudio 打开流水
 
@@ -62,15 +65,18 @@ assets/
 
 ## 关键数据
 
-| 采集 | 版本 | Task Duration | Block Dim |
-|---|---|---:|---:|
-| `sinh_simd_4096` | 纯 SIMD 单缓冲 | 54.936 µs | 512 |
-| `sinh_simd_pipelined_4096` | 纯 SIMD 多缓冲 | **47.192 µs** | 512 |
-| `prompt_logprobs_hybrid_trace` | SIMD+SimtVF 混合 | 40.08 µs（msprof 单次） | 56 |
-| `prompt_logprobs_serial_trace` | 同算子串行基线 | 52.27 µs（msprof 单次） | 56 |
+| 采集 | 版本 | msprof 单次 | do_bench | Block Dim |
+|---|---|---|---:|---:|
+| `sinh_simd_4096` | 纯 SIMD 单缓冲 | 54.936 µs | — | 512 |
+| `sinh_simd_pipelined_4096` | 纯 SIMD 多缓冲 | 47.192 µs | — | 512 |
+| `prompt_logprobs_pure_simd_trace` | 同算子纯 SIMD | 81.68 µs | **75.55 µs** | 56 |
+| `prompt_logprobs_hybrid_trace` | 同算子 SIMD+SimtVF | 40.08 µs | **23.88 µs** | 56 |
+| `prompt_logprobs_serial_trace` | 同算子串行标量 | 52.27 µs | 35.35 µs | 56 |
 
-> prompt 的两份是冷 L2 单次 launch，绝对时间和 `do_bench`
-> （24.58/35.35 µs）不同，**只用来看 trace 结构，不要拿来做性能表**。
+- 同算子纯 SIMD vs 混合：`do_bench` 75.55 vs 23.88 µs，纯 SIMD 慢 **3.16×**；
+  输出逐位相等。
+- prompt 的 msprof 是冷 L2 单次 launch，绝对时间和 `do_bench` 不同；
+  **截图看 trace 结构，性能表用 `do_bench`**。
 
 - 4096×4096 fp32，512 个 block，约 9 个 block/核；
 - 多缓冲版每个 block 再切 2 个 64×256 子块，约 18 轮/核；

@@ -61,7 +61,7 @@
 4. **融合的价值按字节算，不按 kernel 个数算**：SwiGLU 与 per-token 量化融合，H=7168、32768 token、bf16 中间态时，每次调用少搬约 **0.94 GB**（理论上）。
 5. **只清零该清零的行**：未命中行才需要显式写 0；命中行的第一次写已经初始化。全表零写 3.7 GB → 2.88 GB。
 6. **SIMD 与 SIMT 都在 vector pipe 上，但效率不同**：sinh 同一切分下 SIMD 7.558 µs vs SIMT 10.153 µs；今天复测 vecadd SIMD 5290 µs vs SIMT 6579 µs（+19.6%），FP8 量化 SIMD 155.19 µs vs SIMT 201.28 µs（+22.9%）。
-7. **混合编程的典型分工**：SIMD 扫稠密主体（64/128 lane），SIMT 处理尾块、逐行 gather/scatter、短行输出。prompt_logprobs 的"SIMD 扫 topk 主体 + SIMT 补尾部并取 logprob"就是模板；PR #99 实测 4096×4096 从 51.9 → 29.4 µs（−43%），其中 index-first 让 MTE2 流量减半。同一 kernel 只把串行尾/gather 换成 `T.SimtVF`：4096×1024 17.57 → 8.01 µs（2.19×），4096×4096 35.35 → 24.58 µs（1.44×，复测 1.33×）。
+7. **混合编程的典型分工**：SIMD 扫稠密主体（64/128 lane），SIMT 处理尾块、逐行 gather/scatter、短行输出。prompt_logprobs 的"SIMD 扫 topk 主体 + SIMT 补尾部并取 logprob"就是模板；PR #99 实测 4096×4096 从 51.9 → 29.4 µs（−43%），其中 index-first 让 MTE2 流量减半。同一 kernel 只把串行尾/gather 换成 `T.SimtVF`：4096×1024 17.57 → 8.01 µs（2.19×），4096×4096 35.35 → 24.58 µs（1.44×，复测 1.33×）。如果强制纯 SIMD（整行 `logprobs` 读入 UB + mask select），4096×4096 是 75.55 vs 23.88 µs（纯 SIMD 慢 3.16×）。
 8. **多缓冲是流水里最稳的收益**：sinh 三组单变量对照都是 −21%~−28%；但更深的 stage 不一定更好——embedding_grad_reduce 的"两拍读前瞻"实测反而慢 4.97%。
 9. **固定核数要建在多缓冲之上**：sinh 1024² 上单开 persistent 无收益，64×256 小 tile 单缓冲还慢 8%；4096² 下与多缓冲组合才有 46.001 vs 48.349 µs（−5%）的净收益。
 10. **测量本身就是调优的一部分**：同一份 sinh 代码上午 7.558 µs、中午 6.040 µs（差 20%）。只在同一采集窗口内做 A/B，msprof 的 CSV 与 trace 要对账，否则会得出错误结论。
@@ -83,6 +83,7 @@
 | SIMD+SIMT 混合（index-first + SimtVF 尾/gather） | prompt_logprobs 4096×4096 | 51.9 → 29.4 µs | **−43%** | 02 |
 | 混合 vs SIMD+串行标量 | prompt_logprobs 4096×1024 | 17.57 → 8.01 µs | **2.19×** | 02 |
 | 混合 vs SIMD+串行标量 | prompt_logprobs 4096×4096 | 35.35 → 24.58 µs | **1.44×**（复测 1.33×） | 02 |
+| 纯 SIMD（整行读+mask） vs 混合 | prompt_logprobs 4096×4096 | 75.55 → 23.88 µs | **3.16×** | 02 |
 | 单次命中行直写 | embedding_grad_reduce 全表 | 1183.5 → 993.7 µs | −16% | 01 |
 | 只清零未命中行 | embedding_grad_reduce 全表 | 1625.5 → 1383.3 µs | −15% | 01 |
 | 计数 pass 跳过 token scatter | embedding_grad_reduce 全表 | 997.76 → 950.91 µs | −4.70% | 01 |

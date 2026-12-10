@@ -34,6 +34,7 @@
 | prompt_logprobs：行数分档 / UB 32 B 对齐（PR #99） | `ops-tilelang/src/cann_ops_tilelang/sampling/prompt_logprobs_kernel.py` | 15–22, 42–44 |
 | prompt_logprobs：单 kernel grid + SIMD 主体 + SIMT 尾/gather（PR #99） | 同上 | 53–112 |
 | prompt_logprobs 混合 vs 串行标量复现脚本 | `1216didi_tilelang_training/tools/prompt_hybrid_bench.py` | 全文 |
+| prompt_logprobs pure_simd/hybrid/serial trace 采集 | `1216didi_tilelang_training/assets/code/prompt_logprobs_trace.py` | 全文 |
 | cache：SIMD 量化/打包 + SIMT 散射 | `ops-tilelang/src/cann_ops_tilelang/attention/cache_kernel.py` | 153–180 |
 | RoPE 快路径谓词与 stage 选择 | `ops-tilelang/src/cann_ops_tilelang/attention/rope_kernel.py` | 37–53 |
 | vecadd SIMD/SIMT 对照样例 | `tilelang/examples/ascend/example_vecadd.py` | 11–44 |
@@ -178,11 +179,15 @@ SIMT 风格 grid（单波一核一块 / 多波连续块区间）、标量尾与 
 |---:|---:|---:|---:|---:|---:|
 | 4096 | 1024 | 17.57 µs | **8.01 µs** | −54.4% | **2.19×** |
 | 4096 | 4096 | 35.35 µs | **24.58 µs** | −30.5% | **1.44×** |
+| 4096 | 4096（真纯 SIMD，整行读+mask） | 75.55 µs | **23.88 µs** | −68.4% | **3.16×** |
 
 条件：Ascend 950DT，56 AIV，msprof，`warmup=10, repeat=20`，两变体交替
 3 轮取中位数；输出逐位相等。K=4096 第二次复测 34.73 → 26.06 µs（1.33×），
-区间 1.33–1.44×。复现：
-`tools/prompt_hybrid_bench.py --n 4096 --k 1024,4096`。
+区间 1.33–1.44×。真纯 SIMD 的 trace 在
+`assets/data/prompt_logprobs_pure_simd_trace/`，混合 trace 在
+`assets/data/prompt_logprobs_hybrid_trace/`。复现：
+`tools/prompt_hybrid_bench.py --n 4096 --k 1024,4096`；
+trace：`assets/code/prompt_logprobs_trace.py --mode pure_simd|hybrid`。
 
 ### B.5 屋顶参考（`roof-*`）
 
@@ -337,6 +342,7 @@ git show 443d22e:docs/tensor/embedding_grad_reduce.md \
 | P2 | 融合 SwiGLU + 量化 | swiglu_forward_kernel | 理论 0.94 GB/次 | 中 |
 | P2 | 融合量化 + 反量化 | per_token_cast_and_cast_back | 理论省 1/3 字节 | 中 |
 | P1 | 混合编程：SIMD 主体 + SIMT 尾/gather | prompt_logprobs（PR #99） | −39%~−43% | 中 |
+| P1 | 同算子纯 SIMD vs 混合 | prompt_logprobs 4096×4096 | 纯 SIMD 慢 3.16× | 中 |
 | P2 | 混合编程：SIMD 量化 + SIMT 散射 | cache_kernel | 定性 | 中 |
 | P2 | RoPE 快路径选路 | rope_kernel | 定性 | 低 |
 | P3 | 手动双缓冲 / flag | kv_index_cat | 定性 | 高 |

@@ -49,6 +49,44 @@ SERIAL_BLOCK_NEW = '''                for row_offset in T.serial(valid_rows):
                         output_ub[row_offset, 0] = float('-inf')
 '''
 
+PURE_SIMD_ALLOC_OLD = '''            ramp_ub = T.alloc_shared((vector_length,), T.float32)  # [0..63]
+'''
+
+PURE_SIMD_ALLOC_NEW = '''            ramp_ub = T.alloc_shared((vector_length,), T.float32)  # [0..63]
+            val_ub = T.alloc_shared((topk_cnt,), T.float32)
+'''
+
+PURE_SIMD_BLOCK_NEW = '''                for row_offset in T.serial(valid_rows):
+                    row = row_base + row_offset
+                    match_col = T.cast(match_ub[row_offset], 'int32')
+                    if match_col >= 0:
+                        T.copy(logprobs[row, 0:topk_cnt], val_ub)
+                        with T.SimdVF():
+                            mask = T.simd.pset(32)
+                            target = T.simd.vdup(match_col, T.int32, mask)
+                            acc = T.simd.alloc_var(T.float32)
+                            acc = T.simd.vdup(0.0, T.float32, mask)
+                            for c in T.serial(topk_cnt // vector_length):
+                                vals = T.simd.vld(val_ub[c * vector_length])
+                                pos = T.simd.vci(c * vector_length, T.int32)
+                                eq = T.simd.vcmp(pos, target, mask, op='eq')
+                                acc = T.simd.vadd(
+                                    acc,
+                                    T.simd.vsel(vals, T.simd.vdup(0.0, T.float32, mask), eq),
+                                    mask,
+                                )
+                            T.simd.vsts(output_ub[row_offset, 0], T.simd.vcadd(acc, mask), mask, dist='ONEPT_B32')
+                    else:
+                        with T.SimdVF():
+                            mask = T.simd.pset(32)
+                            T.simd.vsts(
+                                output_ub[row_offset, 0],
+                                T.simd.vdup(float('-inf'), T.float32, mask),
+                                mask,
+                                dist='ONEPT_B32',
+                            )
+'''
+
 
 def load_module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -66,12 +104,21 @@ def build(mode):
         module = load_module("prompt_logprobs_hybrid_trace", kernel_path)
     else:
         if SERIAL_BLOCK_OLD not in source:
-            raise RuntimeError("serial block not found; prompt_logprobs source changed")
-        fd, path = tempfile.mkstemp(prefix="prompt_logprobs_serial_", suffix=".py")
+            raise RuntimeError("tail/gather block not found; prompt_logprobs source changed")
+        if mode == "serial":
+            new_source = source.replace(SERIAL_BLOCK_OLD, SERIAL_BLOCK_NEW)
+        elif mode == "pure_simd":
+            if PURE_SIMD_ALLOC_OLD not in source:
+                raise RuntimeError("val_ub allocation point not found")
+            new_source = source.replace(PURE_SIMD_ALLOC_OLD, PURE_SIMD_ALLOC_NEW)
+            new_source = new_source.replace(SERIAL_BLOCK_OLD, PURE_SIMD_BLOCK_NEW)
+        else:
+            raise ValueError(f"unknown mode {mode}")
+        fd, path = tempfile.mkstemp(prefix=f"prompt_logprobs_{mode}_", suffix=".py")
         os.close(fd)
         with open(path, "w", encoding="utf-8") as f:
-            f.write(source.replace(SERIAL_BLOCK_OLD, SERIAL_BLOCK_NEW))
-        module = load_module("prompt_logprobs_serial_trace", path)
+            f.write(new_source)
+        module = load_module(f"prompt_logprobs_{mode}_trace", path)
     return module._get_prompt_logprobs_tensor_tl_ascend
 
 
@@ -87,7 +134,7 @@ def make_inputs(n, k):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["hybrid", "serial"], required=True)
+    parser.add_argument("--mode", choices=["hybrid", "serial", "pure_simd"], required=True)
     parser.add_argument("--n", type=int, default=4096)
     parser.add_argument("--k", type=int, default=4096)
     parser.add_argument("--iters", type=int, default=1)
