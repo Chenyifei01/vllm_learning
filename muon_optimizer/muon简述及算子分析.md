@@ -2,19 +2,23 @@
 
 > 从动量到正交更新：V4 主优化器的参数更新与 Newton-Schulz 正交化
 >
-> 实现设计版 · 2026-11-27
+> 算法分析 · 2026-11-27，设备结果更新于 2026-12-14
+>
+> [PR #151 的参数写回性能和 MindStudio 流水数据](muon_update_performance.md) · [当前算子规格与历史设计](muon_operator_spec.md)
+>
+> 当前 `muon_update` 接收已经正交化并缩放的更新量。下文讨论完整 Muon 算法，示例中的 5 步迭代和分布式编排均在写回算子之外。
 
 ---
 
 > **摘要**
 >
-> Muon 是面向二维权重矩阵的优化器。它只保留一份动量，把动量梯度做 Newton-Schulz 近似正交化，再用这个"各奇异方向等权"的更新去更新参数。与 AdamW 的逐元素二阶矩相比，Muon 的状态更小，但每步多出一条 5 步、共 15 次矩阵乘的链。本文先说明 Muon 想解决什么问题、正交化在数学上是什么，再拆开两个算法步骤：Newton-Schulz 正交化负责矩阵正交化，Muon 参数更新负责动量、缩放、权重衰减和参数写回；并说明它们如何由 CANN 已有的 `MatMul`、`Muls`、`Add`、`ReduceSum`、`ApplyMomentum`、`ApplyAdamW` 等算子组合而成。文中给出算法、代价模型、Ascend 上的分核/分块/精度设计、TP/ZeRO 下的分布式语义，以及正确性与性能验收清单。本任务尚未开发专用融合算子，本文不引入新的算子名；性能数字标注为待测，数值结论来自可复算的小规模模拟，不冒充设备实测。
+> Muon 是面向二维权重矩阵的优化器。它只保留一份动量，把动量梯度做 Newton-Schulz 近似正交化，再用这个"各奇异方向等权"的更新去更新参数。与 AdamW 的逐元素二阶矩相比，Muon 的状态更小，但每步多出一条 5 步、共 15 次矩阵乘的链。本文先说明 Muon 想解决什么问题、正交化在数学上是什么，再拆开两个算法步骤：Newton-Schulz 正交化负责矩阵正交化，Muon 参数更新负责动量、缩放、权重衰减和参数写回；并说明它们如何由 CANN 已有的 `MatMul`、`Muls`、`Add`、`ReduceSum`、`ApplyMomentum`、`ApplyAdamW` 等算子组合而成。文中给出算法、代价模型、Ascend 上的分核/分块/精度设计、TP/ZeRO 下的分布式语义，以及正确性与性能验收清单。算法图基于小规模模拟，当前写回算子的设备实测见附录 D。
 
 **关键词：** Muon；Newton-Schulz；正交化；优化器；Ascend
 
 > **阅读说明**
 >
-> 本文面向 V4 训练主优化器 Muon 的两个算法步骤。术语：`W` 参数矩阵，`G` 梯度，`M` 动量缓冲，`m×n` 表示 m 行 n 列，`σ` 奇异值，`m' = min(m,n)`。算法基准取公开的 Keller Jordan 参考实现与 Moonlight/Kimi K2 的工程约定；不同实现的正负号、动量归一化和缩放约定有差异，文中会注明。公开框架（PyTorch、MindSpeed 等）已有 Muon/NS 实现，但本任务尚未开发专用算子；文中不发明新的算子名，实现路径一律落到 CANN 已有的优化器算子和基础数学算子上，设计也不是对某个仓库的逐行复刻。性能部分只给公式与待测项，不虚构上板数字；数值图由 NumPy 模拟生成，不是设备实测。
+> 本文面向 V4 训练主优化器 Muon 的两个算法步骤。术语：`W` 参数矩阵，`G` 梯度，`M` 动量缓冲，`m×n` 表示 m 行 n 列，`σ` 奇异值，`m' = min(m,n)`。算法基准取公开的 Keller Jordan 参考实现与 Moonlight/Kimi K2 的工程约定；不同实现的正负号、动量归一化和缩放约定有差异，文中会注明。正文保留早期由 CANN 基础算子组合的设计推导。写回实现参考 torchtitan-npu，单独验证。
 >
 > 范围：本文覆盖两个算法步骤及其依赖关系——Newton-Schulz 正交化是 Muon 的核心子步骤，Muon 参数更新是外层更新；不展开训练框架的完整优化器实现（参数分组、checkpoint、梯度裁剪等）。
 
@@ -276,7 +280,7 @@ NS 本身不会让数值爆炸：归一化后 `σ ≤ 1`，`A` 的元素有界�
 
 ## 六、两个步骤如何落到已有算子
 
-### 6.1 职责边界
+### 6.1 早期组合方案的职责边界
 
 | 步骤 | 职责 | 可复用的已有算子 | 状态/瓶颈 |
 |---|---|---|---|
@@ -596,7 +600,7 @@ D = 64K 时，训练 ≈ 2.75e15 FLOPs，NS 占比 ≈ 30%
 - 两个步骤：Newton-Schulz 正交化是无状态计算链，Muon 参数更新是有状态更新壳；第一版用 CANN 已有算子组合实现，融合是后续性能选项。
 - Ascend 上：转置让 Gram 落在短边；大矩阵分块 GEMM + 逐迭代同步，小矩阵一核一矩阵；`XX^T` 和 `A^2` 可用 SYRK；归一化/累加用 fp32。
 - 分布式：NS 是全局操作；TP 下用 Gram all-reduce 保持精确，ZeRO 下用 owner/gather，blockwise 是近似。
-- 缩放、动量、权重衰减的约定必须参数化并在组合路径中写清；当前没有参考实现，正确性先对齐算法，再对齐框架。
+- 缩放、动量、权重衰减的约定必须参数化并在组合路径中写清；单张量参数写回使用 NPU foreach 的两步结果做对照。
 
 ## 附录 A 符号表
 
@@ -646,16 +650,8 @@ D = 64K 时，训练 ≈ 2.75e15 FLOPs，NS 占比 ≈ 30%
 8. MindSpeed-MM 的 Muon/Newton-Schulz 实现（`mindspeed_mm/optimizer/muon/`：`newton_schulz.py`、`kernels.py`、`optimizer.py`、`owner.py`），含 1.5× Gram 变体、FP16 短边 Gram、Polar Express 默认系数与 Ascend 950PR/950DT 的 CATLASS SYRK 路径；master 分支 2026-11-28 核对，具体版本以对应代码为准。
 9. CANN 算子原型（`opp/built-in/op_graph/inc/`）：`nn_training_ops.h`、`ops_proto_nn.h`、`elewise_calculation_ops.h`、`ops_proto_math.h`，用于核对 `ApplyMomentum`、`ApplyAdamW`、`MatMul`、`Muls`、`Add`、`ReduceSum` 等算子的输入输出与属性。
 
-> 说明：本文为技术分析，具体实现与性能以对应版本的源码和硬件实测为准。当前任务没有可对照的参考实现，文中性能数字均为待测或公式估算。
+## 附录 D 交付与实测
 
-## 附录 D 交付状态与待补数据
+[PR #151](https://gitcode.com/cann/ops-tilelang/pull/151) 将单张量解耦权重衰减和参数写回合并为一次 Vector kernel 调用。msprof 采集的 BF16 4096×4096 设备时延中位数从 40.908 µs 降至 35.823 µs，缩短 12.43%。详见[性能记录和流水截图说明](muon_update_performance.md)。
 
-| 项 | 状态 | 说明 |
-|---|---|---|
-| NS 组合路径 | 待落地 | 由 `MatMul`/`Muls`/`Add`/`ReduceSum` 等已有算子组合；尚未封装 |
-| Muon 更新路径 | 待落地 | 复用 `ApplyMomentum`/`ApplyAdamW` + NS 组合；尚未封装 |
-| 参考实现 | 无（本任务） | 公开框架有实现，但不能直接作为本任务组合路径的逐位参考 |
-| NS 组合实测 | 待补 | 需 Ascend 目标型号、dtype、steps、tiling、时延/TFLOPS |
-| Muon 更新实测 | 待补 | 需端到端步时、状态带宽、与 AdamW 对照 |
-| 分布式实测 | 待补 | 需 TP/ZeRO/EP 各档的 Gram all-reduce 与 owner 方案对比 |
-| blockwise 精度 | 待定 | 需要收敛/精度实验决定是否可接受 |
+本次实测仅覆盖已准备好更新量后的参数写回。完整优化器的 NS 迭代、跨卡通信、训练步耗时和收敛效果需另行验证。

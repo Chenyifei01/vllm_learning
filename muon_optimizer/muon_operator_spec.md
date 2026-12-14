@@ -1,6 +1,21 @@
 # MuonUpdate / NewtonSchulz 算子设计说明
 
-> 状态：接口草案 v0.1（2026-11-30）
+## 当前实现（2026-12-14）
+
+[PR #151](https://gitcode.com/cann/ops-tilelang/pull/151) 的 `muon_update(var, update, lr, weight_decay) -> None` 只负责单个本地参数的写回。上层已经完成动量、Nesterov、正交化、缩放与分片。这里先将 `var` 乘以 `1 - lr * weight_decay`，再减去 `lr * update`。只修改 `var`，BF16 保留衰减后的中间舍入。两个张量均为连续 ND 格式，支持同形同 dtype 的 1～8 维 FP32 或 BF16 数据。
+
+| 输入 | 旧版中位数 µs | 新版中位数 µs | 新版最小至最大 µs | 时延缩短 |
+| --- | ---: | ---: | ---: | ---: |
+| FP32 128×4096 | 3.7810 | 3.5125 | 3.112～3.722 | +7.10% |
+| FP32 4096×4096 | 68.8965 | 68.9805 | 68.420～69.692 | -0.12% |
+| BF16 4096×4096 | 40.9080 | 35.8230 | 35.239～36.072 | +12.43% |
+| BF16 8×2048×2048 | 79.3140 | 69.6250 | 69.409～70.280 | +12.22% |
+
+各组使用 msprof 采集的 20 次有效样本。详见[实测结果、流水与复现方法](muon_update_performance.md)。
+
+## 历史草案 v0.1（2026-11-30）
+
+> 以下第 0～8 节和附录记录早期完整优化器方案。原型的 `grad`、`accum`、NS 迭代以及多次派发都不属于 #151 的写回接口。历史时延与本页上表覆盖不同的计算范围。
 > 配套 golden：`golden_muon.py`（fp64 / CPU / PyTorch，自检全部通过）
 > 关联分析：`muon简述及算子分析.md` 第三、五、六、七、十章
 
@@ -446,7 +461,7 @@ var, accum = torch.ops.npu.npu_muon_update(
 [PASS] scale_shape 覆盖：分片按全局形状缩放
 ```
 
-### 7.4 实现状态（TileLang / Ascend950DT）
+### 7.4 历史实现与测量（完整优化器，含 NS）
 
 代码在 `tilelang` 仓库 `examples/ascend/newton_schulz/`（分支
 `feat/muon-newton-schulz`）：`kernel.py`（NewtonSchulz）、`muon_update.py`
