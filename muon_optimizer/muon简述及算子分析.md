@@ -652,6 +652,6 @@ D = 64K 时，训练 ≈ 2.75e15 FLOPs，NS 占比 ≈ 30%
 
 ## 附录 D 交付与实测
 
-[PR #151](https://gitcode.com/cann/ops-tilelang/pull/151) 将单张量解耦权重衰减和参数写回合并为一次 Vector kernel 调用。msprof 采集的 BF16 4096×4096 设备时延中位数从 40.908 µs 降至 35.823 µs，缩短 12.43%。详见[性能记录和流水截图说明](muon_update_performance.md)。
+[PR #151](https://gitcode.com/cann/ops-tilelang/pull/151) 将单张量的权重衰减和更新合并为一次 Vector kernel 调用。以 BF16 4096×4096 为例，msprof 的设备时延中位数从 CANN 两步调用的 47.6465 µs 降至 35.8230 µs，缩短 24.82%。融合后 MTE2、VEC、MTE3 的活跃占比分别为 95.50%、39.20%、18.10%。详见[实测对照和 MindStudio 流水](muon_update_performance.md)。
 
 本次实测仅覆盖已准备好更新量后的参数写回。完整优化器的 NS 迭代、跨卡通信、训练步耗时和收敛效果需另行验证。
