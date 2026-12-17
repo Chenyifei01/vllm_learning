@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-labelledby="t5 d5">
+<title id="t5">Attention 的分子和分母可以同步更新</title>
+<desc id="d5">取四个值向量的同一分量，依次为 1、2、3、4。由块 A 进入块 B 时，最大值从 ln 2 更新到 ln 4。</desc>
+<rect width="1200" height="430" fill="#fff"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="36" y="42" text-anchor="start" font-size="26" font-weight="700" fill="#202733">Attention 的分子和分母可以同步更新</text>
+<text x="36" y="78" text-anchor="start" font-size="19" font-weight="400" fill="#53617a">取四个值向量的同一分量，依次为 1、2、3、4。由块 A 进入块 B 时，最大值从 ln 2 更新到 ln 4。</text>
+<text x="274" y="131" text-anchor="middle" font-size="20" font-weight="700" fill="#53617a">块 A 的结果</text>
+<text x="562" y="131" text-anchor="middle" font-size="20" font-weight="700" fill="#53617a">换算到 ln 4</text>
+<text x="833" y="131" text-anchor="middle" font-size="20" font-weight="700" fill="#53617a">块 B 的贡献</text>
+<text x="1088" y="131" text-anchor="middle" font-size="20" font-weight="700" fill="#53617a">合并结果</text>
+<text x="39" y="199" text-anchor="start" font-size="23" font-weight="700" fill="#202733">分母 s</text>
+<rect x="190" y="153" width="168" height="76" rx="10" fill="#f4efff" stroke="#ac8fe6" stroke-width="1.6"/>
+<text x="274" y="199" text-anchor="middle" font-size="23" font-weight="700" fill="#6934c3">3/2</text>
+<path d="M374 191 L460 191" stroke="#53617a" stroke-width="2"/>
+<path d="M461 191 l-12 -7 v14 z" fill="#53617a"/>
+<text x="418" y="178" text-anchor="middle" font-size="20" font-weight="400" fill="#53617a">× 1/2</text>
+<rect x="477" y="153" width="170" height="76" rx="10" fill="#eaf2ff" stroke="#6096f3" stroke-width="1.6"/>
+<text x="562" y="199" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">3/4</text>
+<text x="687" y="200" text-anchor="middle" font-size="30" font-weight="400" fill="#202733">+</text>
+<rect x="728" y="153" width="210" height="76" rx="10" fill="#e9f8ee" stroke="#50ad77" stroke-width="1.6"/>
+<text x="833" y="199" text-anchor="middle" font-size="23" font-weight="700" fill="#137447">1 + 1/2</text>
+<text x="976" y="200" text-anchor="middle" font-size="30" font-weight="400" fill="#202733">=</text>
+<rect x="1010" y="153" width="154" height="76" rx="10" fill="#eaf2ff" stroke="#6096f3" stroke-width="1.6"/>
+<text x="1087" y="199" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">9/4</text>
+<text x="39" y="299" text-anchor="start" font-size="23" font-weight="700" fill="#202733">分子 u</text>
+<rect x="190" y="253" width="168" height="76" rx="10" fill="#f4efff" stroke="#ac8fe6" stroke-width="1.6"/>
+<text x="274" y="299" text-anchor="middle" font-size="23" font-weight="700" fill="#6934c3">5/2</text>
+<path d="M374 291 L460 291" stroke="#53617a" stroke-width="2"/>
+<path d="M461 291 l-12 -7 v14 z" fill="#53617a"/>
+<text x="418" y="278" text-anchor="middle" font-size="20" font-weight="400" fill="#53617a">× 1/2</text>
+<rect x="477" y="253" width="170" height="76" rx="10" fill="#eaf2ff" stroke="#6096f3" stroke-width="1.6"/>
+<text x="562" y="299" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">5/4</text>
+<text x="687" y="300" text-anchor="middle" font-size="30" font-weight="400" fill="#202733">+</text>
+<rect x="728" y="253" width="210" height="76" rx="10" fill="#e9f8ee" stroke="#50ad77" stroke-width="1.6"/>
+<text x="833" y="299" text-anchor="middle" font-size="23" font-weight="700" fill="#137447">3 + 4 × 1/2</text>
+<text x="976" y="300" text-anchor="middle" font-size="30" font-weight="400" fill="#202733">=</text>
+<rect x="1010" y="253" width="154" height="76" rx="10" fill="#eaf2ff" stroke="#6096f3" stroke-width="1.6"/>
+<text x="1087" y="299" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">25/4</text>
+<path d="M40 354 L1160 354" stroke="#d4ddea" stroke-width="2"/>
+<text x="600" y="403" text-anchor="middle" font-size="24" font-weight="700" fill="#1651bd">输出分量  =  分子 ÷ 分母  =  (25/4) ÷ (9/4)  =  25/9</text>
+</g>
+</svg>

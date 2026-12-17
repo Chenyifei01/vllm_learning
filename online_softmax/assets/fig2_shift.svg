@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 435" width="1200" height="435" role="img" aria-labelledby="t2 d2">
+<title id="t2">整行平移不改变各项的相对大小</title>
+<desc id="d2">左右两幅图采用相同的纵轴刻度。每一项都除以 4，分母也除以 4。</desc>
+<rect width="1200" height="435" fill="#fff"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="36" y="42" text-anchor="start" font-size="26" font-weight="700" fill="#202733">整行平移不改变各项的相对大小</text>
+<text x="36" y="78" text-anchor="start" font-size="19" font-weight="400" fill="#53617a">左右两幅图采用相同的纵轴刻度。每一项都除以 4，分母也除以 4。</text>
+<text x="284" y="128" text-anchor="middle" font-size="22" font-weight="700" fill="#6934c3">原始指数项</text>
+<path d="M46 315 L518 315" stroke="#d4ddea" stroke-width="2"/>
+<rect x="74" y="281" width="68" height="34" rx="4" fill="#6934c3"/>
+<text x="108" y="268" text-anchor="middle" font-size="20" font-weight="700" fill="#6934c3">1</text>
+<text x="108" y="345" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">今天</text>
+<rect x="190" y="247" width="68" height="68" rx="4" fill="#6934c3"/>
+<text x="224" y="234" text-anchor="middle" font-size="20" font-weight="700" fill="#6934c3">2</text>
+<text x="224" y="345" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">天气</text>
+<rect x="306" y="179" width="68" height="136" rx="4" fill="#6934c3"/>
+<text x="340" y="166" text-anchor="middle" font-size="20" font-weight="700" fill="#6934c3">4</text>
+<text x="340" y="345" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">不</text>
+<rect x="422" y="247" width="68" height="68" rx="4" fill="#6934c3"/>
+<text x="456" y="234" text-anchor="middle" font-size="20" font-weight="700" fill="#6934c3">2</text>
+<text x="456" y="345" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">错</text>
+<text x="284" y="399" text-anchor="middle" font-size="23" font-weight="700" fill="#6934c3">指数和  9</text>
+<text x="899" y="128" text-anchor="middle" font-size="22" font-weight="700" fill="#1651bd">减去 ln 4 后的指数项</text>
+<path d="M661 315 L1133 315" stroke="#d4ddea" stroke-width="2"/>
+<rect x="689" y="306.5" width="68" height="8.5" rx="4" fill="#1651bd"/>
+<text x="723" y="293.5" text-anchor="middle" font-size="20" font-weight="700" fill="#1651bd">1/4</text>
+<text x="723" y="345" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">今天</text>
+<rect x="805" y="298" width="68" height="17" rx="4" fill="#1651bd"/>
+<text x="839" y="285" text-anchor="middle" font-size="20" font-weight="700" fill="#1651bd">1/2</text>
+<text x="839" y="345" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">天气</text>
+<rect x="921" y="281" width="68" height="34" rx="4" fill="#1651bd"/>
+<text x="955" y="268" text-anchor="middle" font-size="20" font-weight="700" fill="#1651bd">1</text>
+<text x="955" y="345" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">不</text>
+<rect x="1037" y="298" width="68" height="17" rx="4" fill="#1651bd"/>
+<text x="1071" y="285" text-anchor="middle" font-size="20" font-weight="700" fill="#1651bd">1/2</text>
+<text x="1071" y="345" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">错</text>
+<text x="899" y="399" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">指数和  9/4</text>
+<path d="M539 235 L655 235" stroke="#53617a" stroke-width="2"/>
+<path d="M656 235 l-12 -7 v14 z" fill="#53617a"/>
+<text x="597" y="215" text-anchor="middle" font-size="19" font-weight="700" fill="#53617a">各项 ÷ 4</text>
+</g>
+</svg>

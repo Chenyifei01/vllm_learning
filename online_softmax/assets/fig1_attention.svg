@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 334" width="1200" height="334" role="img" aria-labelledby="t1 d1">
+<title id="t1">注意力中的 Softmax</title>
+<desc id="d1">只看“错”这一行。四个键依次对应今天、天气、不、错。</desc>
+<rect width="1200" height="334" fill="#fff"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="36" y="42" text-anchor="start" font-size="26" font-weight="700" fill="#202733">注意力中的 Softmax</text>
+<text x="36" y="78" text-anchor="start" font-size="19" font-weight="400" fill="#53617a">只看“错”这一行。四个键依次对应今天、天气、不、错。</text>
+<rect x="36" y="135" width="146" height="94" rx="10" fill="#f5f7fa" stroke="#ced8e4" stroke-width="1.6"/>
+<text x="109" y="176" text-anchor="middle" font-size="23" font-weight="700" fill="#202733">查询向量</text>
+<text x="109" y="208" text-anchor="middle" font-size="19" font-weight="400" fill="#566378">来自“错”</text>
+<path d="M192 182 L239 182" stroke="#53617a" stroke-width="2"/>
+<path d="M240 182 l-12 -7 v14 z" fill="#53617a"/>
+<text x="375" y="120" text-anchor="middle" font-size="18" font-weight="400" fill="#53617a">与四个键点积并缩放</text>
+<rect x="248" y="135" width="254" height="94" rx="10" fill="#f4efff" stroke="#ac8fe6" stroke-width="1.6"/>
+<text x="375" y="176" text-anchor="middle" font-size="23" font-weight="700" fill="#6934c3">分数 S 的一行</text>
+<text x="375" y="208" text-anchor="middle" font-size="19" font-weight="400" fill="#6934c3">0　 ln 2　 ln 4　 ln 2</text>
+<path d="M510 182 L552 182" stroke="#53617a" stroke-width="2"/>
+<path d="M553 182 l-12 -7 v14 z" fill="#53617a"/>
+<rect x="561" y="135" width="158" height="94" rx="10" fill="#eaf2ff" stroke="#6096f3" stroke-width="1.6"/>
+<text x="640" y="176" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">Softmax</text>
+<text x="640" y="208" text-anchor="middle" font-size="19" font-weight="400" fill="#1651bd">沿行归一化</text>
+<path d="M727 182 L769 182" stroke="#53617a" stroke-width="2"/>
+<path d="M770 182 l-12 -7 v14 z" fill="#53617a"/>
+<rect x="778" y="135" width="222" height="94" rx="10" fill="#e9f8ee" stroke="#50ad77" stroke-width="1.6"/>
+<text x="889" y="176" text-anchor="middle" font-size="23" font-weight="700" fill="#137447">权重 P 的一行</text>
+<text x="889" y="208" text-anchor="middle" font-size="19" font-weight="400" fill="#137447">1/9　2/9　4/9　2/9</text>
+<path d="M1008 182 L1049 182" stroke="#53617a" stroke-width="2"/>
+<path d="M1050 182 l-12 -7 v14 z" fill="#53617a"/>
+<rect x="1058" y="135" width="106" height="94" rx="10" fill="#f5f7fa" stroke="#ced8e4" stroke-width="1.6"/>
+<text x="1111" y="176" text-anchor="middle" font-size="23" font-weight="700" fill="#202733">输出</text>
+<text x="1111" y="208" text-anchor="middle" font-size="19" font-weight="400" fill="#566378">与 V 相乘</text>
+<text x="36" y="290" text-anchor="start" font-size="21" font-weight="400" fill="#202733">取一个查询，得到四个权重。四个权重分别乘对应的值向量，再相加得到这个位置的输出。</text>
+</g>
+</svg>

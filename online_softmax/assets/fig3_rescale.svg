@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 419" width="1200" height="419" role="img" aria-labelledby="t3 d3">
+<title id="t3">第三个分数到达，最大值从 ln 2 变成 ln 4</title>
+<desc id="d3">旧项统一乘以 exp(ln 2 − ln 4)，也就是 1/2。新项为 exp(ln 4 − ln 4)，也就是 1。</desc>
+<rect width="1200" height="419" fill="#fff"/>
+<g font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="36" y="42" text-anchor="start" font-size="26" font-weight="700" fill="#202733">第三个分数到达，最大值从 ln 2 变成 ln 4</text>
+<text x="36" y="78" text-anchor="start" font-size="19" font-weight="400" fill="#53617a">旧项统一乘以 exp(ln 2 − ln 4)，也就是 1/2。新项为 exp(ln 4 − ln 4)，也就是 1。</text>
+<text x="40" y="151" text-anchor="start" font-size="23" font-weight="700" fill="#202733">逐项换算</text>
+<rect x="201" y="107" width="211" height="86" rx="10" fill="#f4efff" stroke="#ac8fe6" stroke-width="1.6"/>
+<text x="306.5" y="144" text-anchor="middle" font-size="23" font-weight="700" fill="#6934c3">1/2  +  1</text>
+<text x="306.5" y="176" text-anchor="middle" font-size="19" font-weight="400" fill="#6934c3">旧的两项</text>
+<path d="M426 150 L559 150" stroke="#53617a" stroke-width="2"/>
+<path d="M560 150 l-12 -7 v14 z" fill="#53617a"/>
+<text x="492" y="134" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">各乘 1/2</text>
+<rect x="574" y="107" width="188" height="86" rx="10" fill="#eaf2ff" stroke="#6096f3" stroke-width="1.6"/>
+<text x="668" y="144" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">1/4  +  1/2</text>
+<text x="668" y="176" text-anchor="middle" font-size="19" font-weight="400" fill="#1651bd">换算后</text>
+<text x="40" y="277" text-anchor="start" font-size="23" font-weight="700" fill="#202733">合计后换算</text>
+<rect x="201" y="233" width="211" height="78" rx="10" fill="#f4efff" stroke="#ac8fe6" stroke-width="1.6"/>
+<text x="306.5" y="280" text-anchor="middle" font-size="23" font-weight="700" fill="#6934c3">3/2</text>
+<path d="M426 272 L559 272" stroke="#53617a" stroke-width="2"/>
+<path d="M560 272 l-12 -7 v14 z" fill="#53617a"/>
+<text x="492" y="256" text-anchor="middle" font-size="19" font-weight="400" fill="#53617a">乘 1/2</text>
+<rect x="574" y="233" width="188" height="78" rx="10" fill="#eaf2ff" stroke="#6096f3" stroke-width="1.6"/>
+<text x="668" y="280" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">3/4</text>
+<text x="797" y="282" text-anchor="middle" font-size="30" font-weight="400" fill="#202733">+</text>
+<rect x="833" y="233" width="118" height="78" rx="10" fill="#e9f8ee" stroke="#50ad77" stroke-width="1.6"/>
+<text x="892" y="280" text-anchor="middle" font-size="23" font-weight="700" fill="#137447">1</text>
+<text x="891" y="214" text-anchor="middle" font-size="19" font-weight="400" fill="#137447">新项</text>
+<text x="991" y="282" text-anchor="middle" font-size="30" font-weight="400" fill="#202733">=</text>
+<rect x="1032" y="233" width="130" height="78" rx="10" fill="#eaf2ff" stroke="#6096f3" stroke-width="1.6"/>
+<text x="1097" y="280" text-anchor="middle" font-size="23" font-weight="700" fill="#1651bd">7/4</text>
+<text x="1097" y="214" text-anchor="middle" font-size="19" font-weight="400" fill="#1651bd">新的和</text>
+<path d="M40 344 L1160 344" stroke="#d4ddea" stroke-width="2"/>
+<text x="40" y="390" text-anchor="start" font-size="21" font-weight="400" fill="#202733">两条路径中的旧项贡献相同。下方的做法只需要保存旧的和。</text>
+</g>
+</svg>
