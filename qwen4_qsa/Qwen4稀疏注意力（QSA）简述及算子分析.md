@@ -80,16 +80,18 @@ Qwen4-35B-A3B 对序列维又做了两层处理。
 记 `X[t]` 为位置 `t` 的输入，`R(p, v)` 表示用位置 `p` 的相位对向量 `v` 做部分旋转。`N_q` 和 `N_k` 分别表示查询和键的 RMSNorm。索引路有 4 个查询头和 1 个共享键头。用 `a` 表示查询头号，`b` 表示组号，`j` 表示键的位置。
 
 ```text
-Q_idx[t, a] = R(t, N_q(W_Q_idx[a] × X[t]))
-K_raw[j]    = W_K_idx × X[j]
+q = W_Q_idx[a] × X[t]
+Q_idx[t, a] = R(t, N_q(q))
+K_raw[j] = W_K_idx × X[j]
 ```
 
 ```text
-k_mean   = (K_raw[4b] + K_raw[4b+1] + K_raw[4b+2] + K_raw[4b+3]) / 4
-K_idx[b] = R(4b, N_k(k_mean))
+j = 4 × b
+k_mean = mean(K_raw[j : j+4])
+K_idx[b] = R(j, N_k(k_mean))
 ```
 
-[`Qwen4MoeTextQSAIndexer.forward`][hf] 先用 FP32 算组均值，转回键的类型，再归一化，最后取**组首位置**的 cos、sin 旋转。四个原始键各自旋转后再平均，会混入四个位置的相位。先对每个键做 RMSNorm 也会改变它们在均值中的相对权重。
+这里的 `j : j+4` 包含从 `j` 到 `j+3` 的四行，沿位置维求均值。[`Qwen4MoeTextQSAIndexer.forward`][hf] 先用 FP32 算组均值，转回键的类型，再归一化，最后取**组首位置**的 cos、sin 旋转。四个原始键各自旋转后再平均，会混入四个位置的相位。先对每个键做 RMSNorm 也会改变它们在均值中的相对权重。
 
 移植时还要核对归一化的权重约定。`Qwen4MoeTextRMSNorm` 先在 FP32 中计算 `x / sqrt(mean(x²) + 1e-6)`，再逐元素乘以 `1 + w`，最后转回输入类型。直接读取原始权重时要加 1。若加载器已将偏移折入权重，就不要在内核中重复加。
 
@@ -100,11 +102,13 @@ K_idx[b] = R(4b, N_k(k_mean))
 当前行的可见长度为 `L = t + 1`。将 `L` 除以 4，整数商 `B = L // 4` 是可见完整组数，余数 `r = L % 4` 是尾部长度。对于每个可见完整组（`0 ≤ b < B`），[Transformers 参考实现][hf] 将查询和压缩键转为 FP32，按下式打分。
 
 ```text
-d[a]    = dot(Q_idx[t, a], K_idx[b])
-s[t, b] = sum(max(0, d[a]) for a in 0..3) / sqrt(128)
+q = Q_idx[t, a]
+d[a] = dot(q, K_idx[b])
+sum_pos = sum(ReLU(d))
+s[t, b] = sum_pos / sqrt(128)
 ```
 
-假设四个点积是 `[3, -4, 2, -1]`，逐头 ReLU 再求和得到 5，先求和再 ReLU 得到 0。将这两步融合进一个内核时也要保留运算次序。[论文式 (15)][paper] 与 [vLLM 的两种分页打分内核][vselect] 都省略了 `1 / sqrt(128)`。公共正因子在实数下不改变排名，直接比较分数时要先统一尺度。
+这里的 `d` 收集 4 个查询头的点积，`ReLU` 逐元素计算，`sum` 沿头维求和。假设四个点积是 `[3, -4, 2, -1]`，逐头 ReLU 再求和得到 5，先求和再 ReLU 得到 0。将这两步融合进一个内核时也要保留运算次序。[论文式 (15)][paper] 与 [vLLM 的两种分页打分内核][vselect] 都省略了 `1 / sqrt(128)`。公共正因子在实数下不改变排名，直接比较分数时要先统一尺度。
 
 只有满足 `4b + 3 ≤ t` 的组能进排名。整段 prefill 即使已经算出了后面各组的压缩键，也必须按**每一行**的可见组数限制 Top-K，否则早期查询就能从组均值中读到未来信息。
 
@@ -115,7 +119,8 @@ s[t, b] = sum(max(0, d[a]) for a in 0..3) / sqrt(128)
 用 `groups[t]` 表示按分数选出的 `min(B, 512)` 个组号组成的集合。将整组展开后，再补上末尾不足 4 个的位置，就得到主路实际可见的位置集合 `S[t]`。
 
 ```text
-full = {4b + u | b ∈ groups[t], u ∈ {0, 1, 2, 3}}
+full = {4b + u | b ∈ groups[t],
+                 u ∈ {0,1,2,3}}
 tail = {j | 4B ≤ j < L}
 S[t] = full ∪ tail
 ```
@@ -123,17 +128,20 @@ S[t] = full ∪ tail
 入选的完整组互不重叠，尾部也落在整组之外。每行有效位置数等于入选组数乘以 4 再加上尾部长度。
 
 ```text
+B = L // 4
+r = L % 4
 M(L) = 4 × min(B, 512) + r
-     = 4 × min(L // 4, 512) + (L % 4)
 ```
 
 ![图 2　可见长度从 2051 到 2052 时的整组与尾部](assets/fig2_boundary.png)
 
-*图 2　按 [`select_compression_indices`][hf] 的规则绘制。[示例脚本](qsa_demo.py) 令组 512 得分为 0，其余完整组得分均为正。无论哪一组落选，长度 2052 时这一行都恰好使用 2048 个位置。*
+*图 2　按 [`select_compression_indices`][hf] 的规则绘制。[示例脚本](qsa_demo.py#L82-L124) 令组 512 得分为 0，其余完整组得分均为正。无论哪一组落选，长度 2052 时这一行都恰好使用 2048 个位置。*
 
 四个点积均非正的组，经过 ReLU 后都得 0。`select_topk_indices` 默认调用 [`torch.topk`][topk]，同分时不保证优先保留较小的组号。脚本为了便于复算，特意采用稳定排序。
 
-| 可见长度 `L` | 可见完整组 `B` | 选中整组 | 尾部 `r` | 主路位置数 `M(L)` |
+下表中，`L` 是可见长度，`B` 是可见完整组数，入选列按组计，`r` 是尾部长度，`M(L)` 是主路实际访问的位置数。最后一行的 1M 个位置（1,048,576）恰好组成 256K 个完整组（262,144）。
+
+| L | B | 入选 | r | M(L) |
 | ---: | ---: | ---: | ---: | ---: |
 | 3 | 0 | 0 | 3 | 3 |
 | 4 | 1 | 1 | 0 | 4 |
@@ -142,7 +150,7 @@ M(L) = 4 × min(B, 512) + r
 | 2052 | 513 | 512 | 0 | 2048 |
 | 2055 | 513 | 512 | 3 | 2051 |
 | 8192 | 2048 | 512 | 0 | 2048 |
-| 1,048,576 | 262,144 | 512 | 0 | 2048 |
+| 1M | 256K | 512 | 0 | 2048 |
 
 模型的 `indexer_budget` 以 token 计，Top-K 的输入以组计，物理 KV Cache 又按页组织。后面遇到一个 `block`，先看它是 4 个位置的索引组、缓存页，还是内核一次处理的计算块。
 
@@ -150,21 +158,24 @@ M(L) = 4 × min(B, 512) + r
 
 ### 4.1 选组只确定可见集合
 
-16 个主查询头共用这一行的位置集合 `S[t]`。查询头 `h` 对应的 KV 头为 `g = h // 8`。主路对 Q、K 分别做 RMSNorm 和各自位置的部分 RoPE，V 保持投影结果。固定位置 `t` 和查询头 `h`，对集合中的每个位置 `j` 计算分数，再加权求和。
+16 个主查询头共用这一行的位置集合 `S[t]`。查询头 `h` 对应的 KV 头为 `g = h // 8`。主路对 Q、K 分别做 RMSNorm 和各自位置的部分 RoPE，V 保持投影结果。固定位置 `t` 和查询头 `h`，对集合中的每个位置 `j` 计算分数。下式中的 `Σ` 对 `S[t]` 中的位置求和。
 
 ```text
-z[j]    = dot(Q[t, h], K[j, g]) / 16
-denom   = sum(exp(z[j]) for j in S[t])
-O[t, h] = sum(exp(z[j]) × V[j, g] for j in S[t]) / denom
+q = Q[t, h]
+z[j] = dot(q, K[j, g]) / 16
+w[j] = exp(z[j])
+u = Σ (w[j] × V[j, g])
+O[t, h] = u / Σ w[j]
 ```
 
 头维为 256，因此点积的缩放因子为 `1 / sqrt(256) = 1/16`。选完组就可以丢弃索引分数 `s[t, b]`。一个组即使排名第一，其中某个位置在某个主查询头上的注意力权重仍可能接近零。头与头之间共享的是读取地址，每个头各算自己的权重。
 
-将各头结果拼接，逐元素乘上对应的 sigmoid 门，再经过输出投影。下面用 `⊙` 表示逐元素乘法。
+将各头结果拼接，逐元素乘上对应的 sigmoid 门，再经过输出投影。下面的 `concat` 按头号顺序拼接一行中的 16 个头，`⊙` 表示逐元素乘法。
 
 ```text
-heads = concat(O[t, 0], O[t, 1], …, O[t, 15])
-y[t]  = W_O × (heads ⊙ sigmoid(G[t]))
+heads = concat(O[t])
+gate = sigmoid(concat(G[t]))
+y[t] = W_O × (heads ⊙ gate)
 ```
 
 [Transformers 的 eager 路径][hf] 用了两道掩码，各管不同的错误。
@@ -176,24 +187,27 @@ y[t]  = W_O × (heads ⊙ sigmoid(G[t]))
 
 ### 4.2 分块归一化与跨核合并
 
-假设已经拿到选中的位置，每次只读 64 个。每个查询头维护三个量，分别是已处理的最大分数 `m`、相对这个最大值的指数和 `ℓ`，以及尚未除以分母的向量 `u`。初始时 `m = −∞`、`ℓ = 0`，`u` 为零向量。记当前块的有效位置集合为 `C`，块非空时按下式更新。
+假设已经拿到选中的位置，每次只读 64 个。每个查询头维护三个量，分别是已处理的最大分数 `m`、相对这个最大值的指数和 `ℓ`，以及尚未除以分母的向量 `u`。初始时 `m = −∞`、`ℓ = 0`，`u` 为零向量。记当前块的有效位置集合为 `C`，块非空时按下式更新。`z[C]` 只包含有效分数，`Σ` 只对 `C` 中的位置 `j` 求和。
 
 ```text
-m_new = max(m, max(z[j] for j in C))
+m_new = max(m, max(z[C]))
 α     = exp(m − m_new)
 P[j]  = exp(z[j] − m_new)
-ℓ_new = α × ℓ + sum(P[j] for j in C)
-u_new = α × u + sum(P[j] × V[j, g] for j in C)
+ℓ_new = α × ℓ + Σ P[j]
+pv    = Σ (P[j] × V[j, g])
+u_new = α × u + pv
 ```
 
 最后输出 `u / ℓ`。这里与[单独的 Online Softmax](../online_softmax/online_softmax.md) 有一个很实用的区别。单独的 softmax 最终要写出每个位置的概率，注意力只需要概率加权后的 256 维向量，因此每个块的指数值乘完 V 就可以释放。最大值发生变化时，旧分母和旧向量必须一起缩放。
 
-如果几个核分别处理互不重叠的 KV 分片，第 `i` 片会给出一组 `(m[i], ℓ[i], u[i])`。合并时先把各片的指数换算到同一个最大值下。下面用 `I` 表示非空分片的编号集合。
+如果几个核分别处理互不重叠的 KV 分片，第 `i` 片会给出一组 `(m[i], ℓ[i], u[i])`。合并时先把各片的指数换算到同一个最大值下。下面用 `I` 表示非空分片的编号集合，`Σ` 对这些分片求和。
 
 ```text
 m_max = max(m[i] for i in I)
 w[i]  = exp(m[i] − m_max)
-o     = sum(w[i] × u[i] for i in I) / sum(w[i] × ℓ[i] for i in I)
+num   = Σ (w[i] × u[i])
+den   = Σ (w[i] × ℓ[i])
+o     = num / den
 ```
 
 也可以保存每片已归一化的输出 `o[i]` 和 `LSE[i] = m[i] + log(ℓ[i])`，用 LSE 的 softmax 作为合并权重。若两个分片分别含有 1 个和 3 个位置，且四个位置分数相同，权重应是 1/4 和 3/4。简单平均两个局部输出会让第一片的贡献翻倍。
@@ -214,29 +228,31 @@ o     = sum(w[i] × u[i] for i in I) / sum(w[i] × ℓ[i] for i in I)
 
 ```text
 Qwen4ExpQSAAttention.forward
-  ├─ qkv_proj                         主路 Q、gate、K、V
-  ├─ _run_qsa
-  │    ├─ QSAIndexer.forward          更新缓存，选出每行的整组
-  │    │    ├─ qsa_select_paged_decode
-  │    │    └─ qsa_select_paged_prefill
-  │    └─ Qwen4ExpQSAImpl.forward → attend
-  │         └─ qsa_sparse_paged_attention → _qsa_sparse_paged_splitk
-  │              ├─ _qsa_sparse_paged_gqa_splitk_kernel
-  │              └─ _qsa_merge_splitk_kernel    仅多分片时
-  └─ o_proj                           输出投影
+├─ qkv_proj
+├─ _run_qsa
+│ ├─ QSAIndexer.forward
+│ │ ├─ qsa_select_paged_decode
+│ │ └─ qsa_select_paged_prefill
+│ └─ Qwen4ExpQSAImpl.forward
+│   └─ attend
+└─ o_proj
 ```
 
-*调用关系按 [nvidia/qsa.py][vq]、[nvidia/qsa_indexer.py][vi] 与 [nvidia/ops/qsa.py][vattn] 简化。图中两条选择分支分别处理批次中的相应行。*
+*调用关系按 [nvidia/qsa.py][vq]、[nvidia/qsa_indexer.py][vi] 与 [nvidia/ops/qsa.py][vattn] 简化。`qkv_proj` 生成主路 Q、gate、K、V。索引器更新缓存后分别处理 decode 和 prefill 行，`o_proj` 负责输出投影。*
+
+沿 `attend` 进入 [Triton 分片实现][vlaunch]，`qsa_sparse_paged_attention` 调用 `_qsa_sparse_paged_splitk`。后者先启动 `_qsa_sparse_paged_gqa_splitk_kernel` 计算各片，只在多分片时再启动 `_qsa_merge_splitk_kernel` 做合并。
 
 普通分页 BF16 路径中，decode 段调用 `attend`。prefill 段仅在 `flashinfer_prefill is None` 时沿图中路径执行，否则调用 `qsa_sparse_paged_prefill`。满足条件时，`qkv_proj` 可一并计算索引 Q、K。后续的 `qsa_prepare` 则可融合归一化、旋转、门值整理和写缓存。两处融合分别由 `fuse_indexer_projection` 和 `use_fused_qsa_prepare` 控制。
 
 ### 5.2 三类缓存各自存什么
 
-| 缓存 | 写入内容 | 为什么要保留 |
+[索引器][vi] 分别用 `QSARawKeyCache` 和 `QSACompressedKeyCache` 保存原始索引键和压缩索引键。主注意力还维护一份逐位置的 KV 缓存。
+
+| 缓存 | 写入内容 | 保留原因 |
 | --- | --- | --- |
-| `QSARawKeyCache` | 近期原始索引键及所需位置信息 | 凑齐跨步、跨块的 4 个位置。上游使用环形存储 |
-| `QSACompressedKeyCache` | 已完成组的压缩索引键 | 未来查询仍要对这些组打分 |
-| 主路 KV Cache | 每个位置的主 K、V | 一个组本次落选，下一次查询仍可能选中 |
+| 原始索引 | 近期的键及位置信息，环形存储 | 凑齐跨步、跨块的 4 个位置 |
+| 压缩索引 | 已完成组的压缩键 | 未来查询仍要对这些组打分 |
+| 主路 KV | 每个位置的主 K、V | 本次落选的组下次仍可能入选 |
 
 [公共索引元数据][vmeta] 中的 `token_to_req` 回答“这行属于哪个请求”，`logical_positions` 回答“它在请求中排第几”，`visible_blocks` 限定可见完整组数。写缓存看对应缓存的 `slot_mapping`，读历史时查相应的 `block_table`。主路和压缩索引路的逻辑行单位不同，不能直接共用一个未经换算的下标。
 
@@ -250,13 +266,15 @@ Qwen4ExpQSAAttention.forward
 
 以第 33 号组为例，它展开到请求内位置 132、133、134、135。假设主路每页放 128 个位置，这四个位置在逻辑页 1，页内偏移为 4 到 7。假设该请求的页表开头为 `[7, 42, 3]`，就要读**物理页 42**。同一批次的另一个请求即使也选了组 33，物理页也可能完全不同。
 
+下例中 `j` 是有效的请求内位置，`h` 是切分前的全局查询头号。真实内核还需校验请求、页号和填充标志。
+
 ```python
-# j 为有效的请求内位置。真实内核还需校验请求、页号和填充标志。
-logical_page, offset = divmod(j, page_size)
-physical_page = block_table[request_id, logical_page]
-kv_head = query_head // 8                 # 全局头号，按切分前形状示意
-k = K_cache[physical_page, offset, kv_head, :]
-v = V_cache[physical_page, offset, kv_head, :]
+pages = block_table[request_id]
+page, pos = divmod(j, page_size)
+physical = pages[page]
+g = h // 8
+k = K_cache[physical, pos, g, :]
+v = V_cache[physical, pos, g, :]
 ```
 
 NVIDIA 这条路径的 `block_topk` 是 512。`QSAIndexer.forward` 写出每行 512 个 int32 组号，有效项靠前，空位用 `-1`。消费端的 [`qsa_selected_tokens`][vselect] 按列号展开整组，结合当前位置补尾。[分页注意力内核][vattn] 再查页表，直接载入所需的 K、V。用 `Gather → Attention` 描述算法很方便，实现时可以把 Gather 放进内核，省去整份中间 KV 的写出和重读。
@@ -267,7 +285,7 @@ NVIDIA 这条路径的 `block_topk` 是 512。`QSAIndexer.forward` 写出每行 
 
 选定一个能顺着源码复算的例子。假设 SM90、TP=1、BF16、一个普通 decode 查询，Top-K 后端为 `auto`，打分矩阵行跨度是 4 的倍数。此时 [`qsa_select_paged_decode`][vselect] 先发起打分，再选择 [`cooperative_topk_body`][coop]。主路的 [`_qsa_sparse_paged_splitk`][vlaunch] 传入最大选择宽度 2051。此时 `base_programs` 等于 1 行乘 2 个 KV 头，[`_select_sm90_config`][vsm] 返回块宽 64、目标分片数 64。将 2051 除以 64 并向上取整，得到 33 个块。实际分片数为 `min(64, 33) = 33`。
 
-| 当前行 | 可见完整组 | Top-K 内核做什么 | 主路第 33 片做什么 |
+| 长度 | 组数 | Top-K 内核 | 主路第 33 片 |
 | --- | ---: | --- | --- |
 | `L = 2051` | 512 | 直接写组号 0 至 511，无需排名 | 读 3 个尾部位置 |
 | `L = 2052` | 513 | 进入直方图选择分支，从 513 组选出 512 组 | 仅有 2048 个有效位置，末片为空，写零向量和 `−∞` 的 LSE |
@@ -325,11 +343,11 @@ NVIDIA 这条路径的 `block_topk` 是 512。`QSAIndexer.forward` 写出每行 
 
 ![图 3　两行候选集合、尾部与读取并集](assets/fig3_union.png)
 
-*图 3　依据 [CANN UnionSparseGen 的 `exactMask` 定义][cannunion] 绘制。按组号升序排布，掩码值由 [`check_union`](qsa_demo.py) 复算。*
+*图 3　依据 [CANN UnionSparseGen 的 `exactMask` 定义][cannunion] 绘制。按组号升序排布，掩码值由 [`check_union`](qsa_demo.py#L126-L159) 复算。*
 
 把这两行当作已有 12 个位置前缀、本步查询长度为 2 的请求。[`union_sparse_gen` 的调用参数][aunion] 取 `mask_type=1`，本地行号 `i` 从 0 开始，可见长度为 `14 − 2 + i + 1`，两行分别为 13 和 14。`exact` 对每个 KV 位置用一个 int32 存储可见关系。这里最低位给位置 12 的查询，次低位给位置 13 的查询。四个块的有效掩码前缀可直接算出。
 
-| 请求内组号 | 位置 | `exact` 的四个值 | 解释 |
+| 组 | 位置 | `exact` | 可见范围 |
 | ---: | --- | --- | --- |
 | 0 | 0 至 3 | `[1,1,1,1]` | 仅第一行 |
 | 1 | 4 至 7 | `[2,2,2,2]` | 仅第二行 |
@@ -351,7 +369,7 @@ NVIDIA 这条路径的 `block_topk` 是 512。`QSAIndexer.forward` 写出每行 
 
 ### 7.1 单个查询的 FLOPs
 
-本节的头数、维度和预算取自 [Qwen4-35B-A3B 配置][cfg]。图表数值可用 [`check_costs`](qsa_demo.py) 复算。先只算一层、单条请求、一个查询。乘加计 2 FLOPs，忽略线性投影、旋转、归一化、ReLU、Top-K、门控和对齐补算。令 `B = L // 4`，`M = M(L)`。
+本节的头数、维度和预算取自 [Qwen4-35B-A3B 配置][cfg]。图表数值可用 [`check_costs`](qsa_demo.py#L161-L196) 复算。先只算一层、单条请求、一个查询。乘加计 2 FLOPs，忽略线性投影、旋转、归一化、ReLU、Top-K、门控和对齐补算。令 `B = L // 4`，`M = M(L)`。
 
 | 部分 | 计算内容 | 运算量 |
 | --- | --- | ---: |
@@ -377,7 +395,7 @@ NVIDIA 这条路径的 `block_topk` 是 512。`QSAIndexer.forward` 写出每行 
 
 ![图 4　单行 BF16 读取字节与点积计算量对照](assets/fig4_cost.png)
 
-*图 4　根据[模型参数][cfg]和本节公式绘制的理论值。[脚本](qsa_demo.py) 输出全部 8 个采样点。左图为 BF16 有效载荷，右图为点积运算量，纵轴每单位为 `2²⁰` FLOPs。*
+*图 4　根据[模型参数][cfg]和本节公式绘制的理论值。[脚本](qsa_demo.py#L161-L196) 输出全部 8 个采样点。左图为 BF16 有效载荷，右图为点积运算量，纵轴每单位为 `2²⁰` FLOPs。*
 
 两条路的字节数在 64K 相等，点积运算量在 128K 相等。实际设备上，主 KV 是间接读取，索引键更容易顺序读取，缓存复用和数据格式也可能不同。两个交点适合用来挑选 profiling 形状，不能当作实测瓶颈切换点。
 
@@ -387,12 +405,12 @@ NVIDIA 这条路径的 `block_topk` 是 512。`QSAIndexer.forward` 写出每行 
 
 从空前缀开始做长度为 `N` 的 prefill。按每个查询头统计，稠密因果注意力有 `N × (N + 1) / 2` 个有效位置对。QSA 主路则要把各行的有效位置数相加，即 `M(1) + M(2) + … + M(N)`。
 
-| 提示长度 | 稠密因果位置对 | QSA 主路位置对 | 主路减少比例 |
-| ---: | ---: | ---: | ---: |
-| 2051 | 2,104,326 | 2,104,326 | 0% |
-| 2052 | 2,106,378 | 2,106,374 | 约 0.00019% |
-| 4096 | 8,390,656 | 6,295,552 | 约 24.97% |
-| 8192 | 33,558,528 | 14,690,304 | 约 56.22% |
+| 提示长度 | 稠密位置对 | QSA 位置对（减少比例） |
+| ---: | ---: | ---: |
+| 2051 | 2,104,326 | 2,104,326（0%） |
+| 2052 | 2,106,378 | 2,106,374（约 0.00019%） |
+| 4096 | 8,390,656 | 6,295,552（约 24.97%） |
+| 8192 | 33,558,528 | 14,690,304（约 56.22%） |
 
 长度 4096 时，最后一行少算一半位置，整段主路只少约四分之一。长度 2052 时，整段每头只少 4 个位置对。若为了省这 4 对，整批改走另一套打分、Top-K、访存路径，首 token 延迟甚至可能上升。
 
@@ -406,7 +424,7 @@ NVIDIA 这条路径的 `block_topk` 是 512。`QSAIndexer.forward` 写出每行 
 
 先保留三个可单独对拍的步骤。这样即使最终做融合，也能分辨错误来自打分、索引换算还是归一化。
 
-| 步骤 | 主要输入 | 主要输出 | 可以独立检查的内容 |
+| 步骤 | 输入 | 输出 | 检查项 |
 | --- | --- | --- | --- |
 | 缓存准备 | 投影结果、位置、各路写入槽位、原始索引键 | 旋转后的 Q、门值、主 KV 和压缩索引缓存 | 跨块凑组、池化顺序、组首相位 |
 | 索引选择 | `[T, 4, 128]` 的索引 Q、压缩键、可见组数、索引页表 | `int32[T, 512]` 组号，按接口补尾槽 | 无未来组、无重复、组号与位置单位 |
@@ -439,7 +457,7 @@ TP=1 时，不切 KV 的单请求单步只有 2 个主路任务。[白皮书表 
 
 [白皮书表 4-2][hwmem] 按 AI Core 列出 512 KiB UB，分属两个 AIV，各有 256 KiB 物理容量。[CANNBot-DSL 设备规格][hw] 给出 `get_mem_size("ub")` 返回 248 KiB，以下按这个可规划值核算单个 AIV，L1 按每个 AIC 512 KiB 核算。K、V 为 BF16，行状态为 FP32。表中保守地给单个 AIV 也按 16 行预留空间，实际按 8.2 节分行后，行相关缓冲可以缩小。
 
-| 存储位置 | 数据 | 预算算法 | 小计 |
+| 存储 | 数据 | 字节数计算 | 小计 |
 | --- | --- | --- | ---: |
 | L1 | Q，单份 | `16 × 256 × 2` | 8 KiB |
 | L1 | K、V，各两槽 | `2 × 2 × 64 × 256 × 2` | 128 KiB |
@@ -483,11 +501,11 @@ TP=1 时，不切 KV 的单请求单步只有 2 个主路任务。[白皮书表 
 
 同一条公式在三份代码中有不同的舍入时点。以 BF16 路径为例。
 
-| 实现 | 送入 PV 的权重 | 输出与门控 |
-| --- | --- | --- |
-| [Transformers eager][hf] | 完整 softmax 后的概率转回 BF16 | PV 输出与 sigmoid 门逐元素相乘 |
-| [vLLM 分页参考测试][tmain] | FP32 归一化概率 | FP32 的 PV 结果转 BF16，再乘 `sigmoid(output_gate)`，门张量为 BF16 |
-| [vLLM Triton 分片内核][vmath] | 未归一化的指数块转 BF16，分母保留 FP32 | 归一化和合并完成后先舍入到 BF16，转 FP32 做 sigmoid 和乘法，再转回 BF16 |
+| 实现 | 舍入与门控 |
+| --- | --- |
+| [Transformers eager][hf] | 完整 softmax 后的概率转回 BF16 再做 PV，输出与 sigmoid 门逐元素相乘。 |
+| [vLLM 分页参考测试][tmain] | 用 FP32 归一化概率做 PV，结果转 BF16，再乘 BF16 门张量的 sigmoid 值。 |
+| [vLLM Triton 分片内核][vmath] | 未归一化的指数块转 BF16 做 PV，分母保留 FP32。归一化和合并后先舍入到 BF16，转 FP32 做 sigmoid 和乘法，再转回 BF16。 |
 
 单测本仓库 [`online_softmax`](../online_softmax/online_softmax.md) 时，FP16、BF16、FP32 都以同设备同输入类型的 PyTorch softmax 为 Golden，使用 `rtol=8e-3, atol=1e-5`。该容差用于概率张量，分页注意力输出沿用相应用例的参考与容差。
 
@@ -513,7 +531,7 @@ python3 qsa_demo.py
 
 脚本直接构造打分前的 4 个 128 维索引查询、压缩键和单个 256 维主查询头。它将 4096 个主路位置打散到 32 个物理页，每页 128 个位置。用独立的优先级阈值构造稠密布尔掩码，再对比显式取出选中位置、按乱序页表每 64 个位置做一次 online 更新两条路径。
 
-本次在 CPU 上用 Python 3.12.3、NumPy 1.26.4 和 FP64 运行。8 个长度的有效位置集合全部一致，两条路径相对稠密掩码的最大绝对误差为 `4.441e-16`。另用 `check_split_merge` 复算第 5.4 节的 33 片合并。末片在长度 2051 时有 3 个位置，2052 时为空，两次合并结果都与稠密掩码相符。图 3 中的 16 个槽逐项通过掩码检查，逐行掩码输出为 `6.222222` 和 `8.500000`，只使用因果掩码则为 `6.000000` 和 `6.500000`。
+本次在 CPU 上用 Python 3.12.3、NumPy 1.26.4 和 FP64 运行。8 个长度的有效位置集合全部一致，两条路径相对稠密掩码的最大绝对误差为 `4.441e-16`。另用 [`check_split_merge`](qsa_demo.py#L58-L80) 复算第 5.4 节的 33 片合并。末片在长度 2051 时有 3 个位置，2052 时为空，两次合并结果都与稠密掩码相符。图 3 中的 16 个槽逐项通过掩码检查，逐行掩码输出为 `6.222222` 和 `8.500000`，只使用因果掩码则为 `6.000000` 和 `6.500000`。
 
 `check_costs` 另用整数计数复算第七节的四组 prefill 数据和图 4 的八个长度，检查两路读量和点积运算量分别在 64K、128K 相等。脚本省略了模型权重、线性投影、归一化、RoPE、输出门和设备内核，FP64 自检阈值仅用于本例。
 
@@ -597,18 +615,18 @@ python3 qsa_demo.py
 [paperfig1]: https://arxiv.org/pdf/2608.30320v1#page=2
 [paperfig3]: https://arxiv.org/pdf/2608.30320v1#page=5
 [hfcfg]: https://github.com/huggingface/transformers/blob/v5.27.1/src/transformers/models/qwen4_moe/configuration_qwen4_moe.py
-[topk]: https://docs.pytorch.org/docs/stable/generated/torch.topk.html
-[coop]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/csrc/attention/dsa/topk/cooperative_topk.cuh#L502-L529
+[topk]: https://docs.pytorch.org/docs/2.16/generated/torch.topk.html
+[coop]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/csrc/attention/dsa/topk/cooperative_topk.cuh#L542-L572
 [acap]: https://github.com/vllm-project/vllm-ascend/blob/3e8cd459722f380731824360f901be066034c05b/vllm_ascend/models/qwen4_exp/capabilities.py
-[cannunion]: https://gitcode.com/cann/ops-nn/blob/master/index/union_sparse_gen/docs/aclnnUnionSparseGen_en.md
+[cannunion]: https://raw.gitcode.com/cann/ops-nn/raw/master/index/union_sparse_gen/docs/aclnnUnionSparseGen.md
 [alayout]: https://github.com/vllm-project/vllm-ascend/blob/3e8cd459722f380731824360f901be066034c05b/vllm_ascend/ops/triton/qwen4_exp/qsa_layout.py
 [amix]: https://cannbot-dsl.gitcode.com/zh/guide/cube-and-mix.html
 [hwcores]: https://public-download.obs.cn-east-2.myhuaweicloud.com/ascend/%E6%98%87%E8%85%BE950%20NPU%E6%9E%B6%E6%9E%84%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf#page=13
 [hwmix]: https://public-download.obs.cn-east-2.myhuaweicloud.com/ascend/%E6%98%87%E8%85%BE950%20NPU%E6%9E%B6%E6%9E%84%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf#page=22
 [hwmem]: https://public-download.obs.cn-east-2.myhuaweicloud.com/ascend/%E6%98%87%E8%85%BE950%20NPU%E6%9E%B6%E6%9E%84%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf#page=25
-[tsel]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/tests/models/qwen4_exp/test_qsa_reference.py#L1719-L1920
-[texp]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/tests/models/qwen4_exp/test_qsa_reference.py#L1923-L1942
-[tmain]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/tests/models/qwen4_exp/test_qsa_reference.py#L1950-L2112
-[vmath]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/vllm/models/qwen4_exp/nvidia/ops/qsa.py#L140-L360
-[vlaunch]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/vllm/models/qwen4_exp/nvidia/ops/qsa.py#L849-L970
-[vsm]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/vllm/models/qwen4_exp/nvidia/ops/qsa.py#L606-L712
+[tsel]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/tests/models/qwen4_exp/test_qsa_reference.py#L1798-L2018
+[texp]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/tests/models/qwen4_exp/test_qsa_reference.py#L2021-L2042
+[tmain]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/tests/models/qwen4_exp/test_qsa_reference.py#L2045-L2219
+[vmath]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/vllm/models/qwen4_exp/nvidia/ops/qsa.py#L92-L380
+[vlaunch]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/vllm/models/qwen4_exp/nvidia/ops/qsa.py#L880-L1006
+[vsm]: https://github.com/vllm-project/vllm/blob/bbeefbde4d0914d96e92674cce4458e0bcce4b22/vllm/models/qwen4_exp/nvidia/ops/qsa.py#L628-L737
