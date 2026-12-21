@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 440" width="1040" height="440" font-family="Liberation Sans, WenQuanYi Micro Hei, Microsoft YaHei, sans-serif" role="img"><title>从 2051 到 2052，尾部的 3 个位置如何变成候选整组</title>
+<rect x="0" y="0" width="1040" height="440" rx="0" fill="#ffffff" stroke="none" stroke-width="1.3"/>
+<rect x="26" y="23" width="7" height="27" rx="2" fill="#006F69" stroke="none" stroke-width="1.3"/>
+<text x="47" y="45" font-size="24" text-anchor="start" fill="#102C4D" font-weight="700">从 2051 到 2052，尾部的 3 个位置如何变成候选整组</text>
+<text x="1010" y="43" font-size="16" text-anchor="end" fill="#516782" font-weight="700">QSA   /   02</text>
+<line x1="28" x2="1012" y1="66" y2="66" stroke="#C8D7E6" stroke-width="1" stroke-dasharray="none"/>
+<text x="28" y="100" font-size="17" text-anchor="start" fill="#516782" font-weight="400">示例令新组 512 的分数严格低于其余各组。位置和组号从 0 开始。</text>
+<text x="279" y="144" font-size="18" text-anchor="middle" fill="#006F69" font-weight="700">组 0 至 511</text>
+<text x="720" y="144" font-size="18" text-anchor="middle" fill="#102C4D" font-weight="700">组 512 对应的位置</text>
+<text x="30" y="199" font-size="19" text-anchor="start" fill="#102C4D" font-weight="700">L = 2051</text>
+<rect x="156" y="164" width="248" height="54" rx="7" fill="#D9F3EF" stroke="none" stroke-width="1.3"/>
+<text x="280" y="198" font-size="20" text-anchor="middle" fill="#006F69" font-weight="700">0  …  2047</text>
+<text x="280" y="242" font-size="16" text-anchor="middle" fill="#006F69" font-weight="400">512 个完整组全部入选</text>
+<rect x="438" y="164" width="134" height="54" rx="7" fill="#FFF0D8" stroke="none" stroke-width="1.3"/>
+<text x="505" y="198" font-size="18" text-anchor="middle" fill="#9D500A" font-weight="700">2048</text>
+<rect x="580" y="164" width="134" height="54" rx="7" fill="#FFF0D8" stroke="none" stroke-width="1.3"/>
+<text x="647" y="198" font-size="18" text-anchor="middle" fill="#9D500A" font-weight="700">2049</text>
+<rect x="722" y="164" width="134" height="54" rx="7" fill="#FFF0D8" stroke="none" stroke-width="1.3"/>
+<text x="789" y="198" font-size="18" text-anchor="middle" fill="#9D500A" font-weight="700">2050</text>
+<rect x="864" y="164" width="134" height="54" rx="7" fill="#F1F5F9" stroke="none" stroke-width="1.3"/>
+<text x="931" y="198" font-size="18" text-anchor="middle" fill="#516782" font-weight="700">尚不可见</text>
+<text x="718" y="242" font-size="16" text-anchor="middle" fill="#9D500A" font-weight="400">未满组，3 个位置直接保留</text>
+<text x="30" y="300" font-size="19" text-anchor="start" fill="#102C4D" font-weight="700">L = 2052</text>
+<rect x="156" y="265" width="248" height="54" rx="7" fill="#D9F3EF" stroke="none" stroke-width="1.3"/>
+<text x="280" y="299" font-size="20" text-anchor="middle" fill="#006F69" font-weight="700">0  …  2047</text>
+<text x="280" y="343" font-size="16" text-anchor="middle" fill="#006F69" font-weight="400">512 个完整组全部入选</text>
+<rect x="438" y="265" width="134" height="54" rx="7" fill="#E6F0FF" stroke="none" stroke-width="1.3"/>
+<text x="505" y="299" font-size="18" text-anchor="middle" fill="#155CB2" font-weight="700">2048</text>
+<rect x="580" y="265" width="134" height="54" rx="7" fill="#E6F0FF" stroke="none" stroke-width="1.3"/>
+<text x="647" y="299" font-size="18" text-anchor="middle" fill="#155CB2" font-weight="700">2049</text>
+<rect x="722" y="265" width="134" height="54" rx="7" fill="#E6F0FF" stroke="none" stroke-width="1.3"/>
+<text x="789" y="299" font-size="18" text-anchor="middle" fill="#155CB2" font-weight="700">2050</text>
+<rect x="864" y="265" width="134" height="54" rx="7" fill="#E6F0FF" stroke="none" stroke-width="1.3"/>
+<text x="931" y="299" font-size="18" text-anchor="middle" fill="#155CB2" font-weight="700">2051</text>
+<text x="718" y="343" font-size="16" text-anchor="middle" fill="#155CB2" font-weight="400">新组已满，参加排名，本例 4 个位置均未入选</text>
+<rect x="28" y="371" width="984" height="49" rx="7" fill="#F1F5F9" stroke="none" stroke-width="1.3"/>
+<text x="520" y="402" font-size="17" text-anchor="middle" fill="#102C4D" font-weight="400">当前行访问的主路 KV 数从 2051 降为 2048。新组是否入选取决于该行的分数。</text>
+</svg>

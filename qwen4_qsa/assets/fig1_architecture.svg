@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 563" width="1040" height="563" font-family="Liberation Sans, WenQuanYi Micro Hei, Microsoft YaHei, sans-serif" role="img"><title>一组四层解码器中，只有一层按位置读取历史 KV</title>
+<rect x="0" y="0" width="1040" height="563" rx="0" fill="#ffffff" stroke="none" stroke-width="1.3"/>
+<rect x="26" y="23" width="7" height="27" rx="2" fill="#006F69" stroke="none" stroke-width="1.3"/>
+<text x="47" y="45" font-size="24" text-anchor="start" fill="#102C4D" font-weight="700">一组四层解码器中，只有一层按位置读取历史 KV</text>
+<text x="1010" y="43" font-size="16" text-anchor="end" fill="#516782" font-weight="700">QSA   /   01</text>
+<line x1="28" x2="1012" y1="66" y2="66" stroke="#C8D7E6" stroke-width="1" stroke-dasharray="none"/>
+<rect x="28" y="90" width="172" height="64" rx="7" fill="#F1F5F9" stroke="none" stroke-width="1.3"/>
+<text x="114.0" y="118.0" font-size="18" text-anchor="middle" fill="#294664" font-weight="700">GDN  +  MoE</text>
+<text x="114.0" y="142.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">更新递推状态</text>
+<line x1="203" x2="215.0" y1="122" y2="122.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M224 122 L215.0 126.8 L215.0 117.2 Z" fill="#516782"/>
+<rect x="228" y="90" width="172" height="64" rx="7" fill="#F1F5F9" stroke="none" stroke-width="1.3"/>
+<text x="314.0" y="118.0" font-size="18" text-anchor="middle" fill="#294664" font-weight="700">GDN  +  MoE</text>
+<text x="314.0" y="142.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">更新递推状态</text>
+<line x1="403" x2="415.0" y1="122" y2="122.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M424 122 L415.0 126.8 L415.0 117.2 Z" fill="#516782"/>
+<rect x="428" y="90" width="172" height="64" rx="7" fill="#F1F5F9" stroke="none" stroke-width="1.3"/>
+<text x="514.0" y="118.0" font-size="18" text-anchor="middle" fill="#294664" font-weight="700">GDN  +  MoE</text>
+<text x="514.0" y="142.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">更新递推状态</text>
+<line x1="603" x2="615.0" y1="122" y2="122.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M624 122 L615.0 126.8 L615.0 117.2 Z" fill="#516782"/>
+<rect x="628" y="90" width="172" height="64" rx="7" fill="#D9F3EF" stroke="none" stroke-width="1.3"/>
+<text x="714.0" y="118.0" font-size="18" text-anchor="middle" fill="#006F69" font-weight="700">QSA  +  MoE</text>
+<text x="714.0" y="142.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">选择历史位置</text>
+<text x="905" y="119" font-size="20" text-anchor="middle" fill="#102C4D" font-weight="700">重复 10 次</text>
+<text x="905" y="142" font-size="15" text-anchor="middle" fill="#516782" font-weight="400">共 40 层</text>
+<line x1="28" x2="1012" y1="180" y2="180" stroke="#C8D7E6" stroke-width="1" stroke-dasharray="none"/>
+<text x="28" y="216" font-size="19" text-anchor="start" fill="#102C4D" font-weight="700">放大其中一个 QSA 子层</text>
+<text x="1012" y="216" font-size="16" text-anchor="end" fill="#516782" font-weight="400">输入为混合后的 2048 维隐状态，省略归一化与旋转</text>
+<rect x="28" y="312" width="112" height="80" rx="7" fill="#F1F5F9" stroke="none" stroke-width="1.3"/>
+<text x="84.0" y="348.0" font-size="18" text-anchor="middle" fill="#294664" font-weight="700">输入 x</text>
+<text x="84.0" y="372.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">同一行</text>
+<line x1="140" x2="162" y1="352" y2="352" stroke="#C8D7E6" stroke-width="2" stroke-dasharray="none"/>
+<line x1="162" x2="162" y1="352" y2="294" stroke="#C8D7E6" stroke-width="2" stroke-dasharray="none"/>
+<line x1="162" x2="175.0" y1="294" y2="294.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M184 294 L175.0 298.8 L175.0 289.2 Z" fill="#516782"/>
+<rect x="186" y="260" width="190" height="68" rx="7" fill="#E6F0FF" stroke="none" stroke-width="1.3"/>
+<text x="281.0" y="290.0" font-size="18" text-anchor="middle" fill="#155CB2" font-weight="700">索引投影</text>
+<text x="281.0" y="314.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">4 个 Q 头，1 个 K 头</text>
+<line x1="378" x2="389.0" y1="294" y2="294.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M398 294 L389.0 298.8 L389.0 289.2 Z" fill="#516782"/>
+<rect x="401" y="260" width="190" height="68" rx="7" fill="#E6F0FF" stroke="none" stroke-width="1.3"/>
+<text x="496.0" y="290.0" font-size="18" text-anchor="middle" fill="#155CB2" font-weight="700">索引 K 按组压缩</text>
+<text x="496.0" y="314.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">每 4 个位置取均值</text>
+<line x1="593" x2="604.0" y1="294" y2="294.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M613 294 L604.0 298.8 L604.0 289.2 Z" fill="#516782"/>
+<rect x="616" y="260" width="190" height="68" rx="7" fill="#E6F0FF" stroke="none" stroke-width="1.3"/>
+<text x="711.0" y="290.0" font-size="18" text-anchor="middle" fill="#155CB2" font-weight="700">逐组打分与 Top-K</text>
+<text x="711.0" y="314.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">得到组号，另计尾部</text>
+<line x1="140" x2="162" y1="352" y2="352" stroke="#C8D7E6" stroke-width="2" stroke-dasharray="none"/>
+<line x1="162" x2="162" y1="352" y2="418" stroke="#C8D7E6" stroke-width="2" stroke-dasharray="none"/>
+<line x1="162" x2="175.0" y1="418" y2="418.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M184 418 L175.0 422.8 L175.0 413.2 Z" fill="#516782"/>
+<rect x="186" y="384" width="190" height="68" rx="7" fill="#D9F3EF" stroke="none" stroke-width="1.3"/>
+<text x="281.0" y="414.0" font-size="18" text-anchor="middle" fill="#006F69" font-weight="700">主路投影</text>
+<text x="281.0" y="438.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">16 个 Q 头，2 个 KV 头</text>
+<line x1="378" x2="389.0" y1="418" y2="418.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M398 418 L389.0 422.8 L389.0 413.2 Z" fill="#516782"/>
+<rect x="401" y="384" width="190" height="68" rx="7" fill="#D9F3EF" stroke="none" stroke-width="1.3"/>
+<text x="496.0" y="414.0" font-size="18" text-anchor="middle" fill="#006F69" font-weight="700">逐位置缓存 K、V</text>
+<text x="496.0" y="438.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">保持原始位置粒度</text>
+<line x1="593" x2="604.0" y1="418" y2="418.0" stroke="#516782" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M613 418 L604.0 422.8 L604.0 413.2 Z" fill="#516782"/>
+<rect x="616" y="384" width="190" height="68" rx="7" fill="#D9F3EF" stroke="none" stroke-width="1.3"/>
+<text x="711.0" y="414.0" font-size="18" text-anchor="middle" fill="#006F69" font-weight="700">稀疏 GQA</text>
+<text x="711.0" y="438.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">按选中位置归一化</text>
+<line x1="281" x2="281" y1="259" y2="242" stroke="#155CB2" stroke-width="2" stroke-dasharray="none"/>
+<line x1="281" x2="711" y1="242" y2="242" stroke="#155CB2" stroke-width="2" stroke-dasharray="none"/>
+<line x1="711" x2="711.0" y1="242" y2="249.0" stroke="#155CB2" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M711 258 L706.2 249.0 L715.8 249.0 Z" fill="#155CB2"/>
+<text x="496" y="236" font-size="15" text-anchor="middle" fill="#155CB2" font-weight="700">索引 Q</text>
+<line x1="711" x2="711.0" y1="329" y2="373.0" stroke="#155CB2" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M711 382 L706.2 373.0 L715.8 373.0 Z" fill="#155CB2"/>
+<text x="723" y="361" font-size="15" text-anchor="start" fill="#155CB2" font-weight="400">入选组号及尾部规则</text>
+<line x1="808" x2="828.0" y1="418" y2="418.0" stroke="#006F69" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M837 418 L828.0 422.8 L828.0 413.2 Z" fill="#006F69"/>
+<rect x="840" y="384" width="172" height="68" rx="7" fill="#F1F5F9" stroke="none" stroke-width="1.3"/>
+<text x="926.0" y="414.0" font-size="18" text-anchor="middle" fill="#294664" font-weight="700">门控与输出投影</text>
+<text x="926.0" y="438.0" font-size="15" text-anchor="middle" fill="#294664" font-weight="400">恢复到 2048 维</text>
+<line x1="318" x2="318" y1="453" y2="490" stroke="#006F69" stroke-width="2" stroke-dasharray="none"/>
+<line x1="318" x2="711" y1="490" y2="490" stroke="#006F69" stroke-width="2" stroke-dasharray="none"/>
+<line x1="711" x2="711.0" y1="490" y2="463.0" stroke="#006F69" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M711 454 L715.8 463.0 L706.2 463.0 Z" fill="#006F69"/>
+<text x="496" y="482" font-size="15" text-anchor="middle" fill="#006F69" font-weight="700">主路 Q</text>
+<line x1="240" x2="240" y1="453" y2="528" stroke="#006F69" stroke-width="2" stroke-dasharray="none"/>
+<line x1="240" x2="926" y1="528" y2="528" stroke="#006F69" stroke-width="2" stroke-dasharray="none"/>
+<line x1="926" x2="926.0" y1="528" y2="463.0" stroke="#006F69" stroke-width="2.2" stroke-dasharray="none"/>
+<path d="M926 454 L930.8 463.0 L921.2 463.0 Z" fill="#006F69"/>
+<text x="496" y="520" font-size="15" text-anchor="middle" fill="#006F69" font-weight="700">门值 G</text>
+</svg>

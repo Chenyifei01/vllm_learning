@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 478" width="1040" height="478" font-family="Liberation Sans, WenQuanYi Micro Hei, Microsoft YaHei, sans-serif" role="img"><title>长上下文下，索引打分和主路注意力的开销如何变化</title>
+<rect x="0" y="0" width="1040" height="478" rx="0" fill="#ffffff" stroke="none" stroke-width="1.3"/>
+<rect x="26" y="23" width="7" height="27" rx="2" fill="#006F69" stroke="none" stroke-width="1.3"/>
+<text x="47" y="45" font-size="24" text-anchor="start" fill="#102C4D" font-weight="700">长上下文下，索引打分和主路注意力的开销如何变化</text>
+<text x="1010" y="43" font-size="16" text-anchor="end" fill="#516782" font-weight="700">QSA   /   04</text>
+<line x1="28" x2="1012" y1="66" y2="66" stroke="#C8D7E6" stroke-width="1" stroke-dasharray="none"/>
+<text x="28" y="99" font-size="17" text-anchor="start" fill="#516782" font-weight="400">理论值，单层单请求的最后一个查询。两路缓存均为 BF16，假设每份数据只读一次。</text>
+<line x1="28" x2="56" y1="129" y2="129" stroke="#155CB2" stroke-width="4" stroke-dasharray="none"/>
+<text x="64" y="135" font-size="16" text-anchor="start" fill="#155CB2" font-weight="700">索引路</text>
+<line x1="163" x2="191" y1="129" y2="129" stroke="#006F69" stroke-width="4" stroke-dasharray="none"/>
+<text x="199" y="135" font-size="16" text-anchor="start" fill="#006F69" font-weight="700">主路</text>
+<text x="1010" y="134" font-size="15" text-anchor="end" fill="#516782" font-weight="400">横轴为可见长度，两个坐标轴均使用对数刻度</text>
+<text x="100" y="175" font-size="18" text-anchor="start" fill="#102C4D" font-weight="700">应读的缓存数据量（MiB）</text>
+<text x="86" y="366" font-size="14" text-anchor="end" fill="#516782" font-weight="400">0.5</text>
+<line x1="100" x2="436" y1="361" y2="361" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="100" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">8K</text>
+<text x="86" y="344" font-size="14" text-anchor="end" fill="#516782" font-weight="400">1</text>
+<line x1="100" x2="436" y1="339" y2="339" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="148" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">16K</text>
+<text x="86" y="322" font-size="14" text-anchor="end" fill="#516782" font-weight="400">2</text>
+<line x1="100" x2="436" y1="317" y2="317" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="196" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">32K</text>
+<text x="86" y="300" font-size="14" text-anchor="end" fill="#516782" font-weight="400">4</text>
+<line x1="100" x2="436" y1="295" y2="295" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="244" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">64K</text>
+<text x="86" y="278" font-size="14" text-anchor="end" fill="#516782" font-weight="400">8</text>
+<line x1="100" x2="436" y1="273" y2="273" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="292" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">128K</text>
+<text x="86" y="256" font-size="14" text-anchor="end" fill="#516782" font-weight="400">16</text>
+<line x1="100" x2="436" y1="251" y2="251" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="340" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">256K</text>
+<text x="86" y="234" font-size="14" text-anchor="end" fill="#516782" font-weight="400">32</text>
+<line x1="100" x2="436" y1="229" y2="229" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="388" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">512K</text>
+<text x="86" y="212" font-size="14" text-anchor="end" fill="#516782" font-weight="400">64</text>
+<line x1="100" x2="436" y1="207" y2="207" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="436" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">1M</text>
+<line x1="244" x2="244" y1="196" y2="361" stroke="#849BB3" stroke-width="1.6" stroke-dasharray="4 4"/>
+<line x1="100" x2="436" y1="295" y2="295" stroke="#006F69" stroke-width="3" stroke-dasharray="none"/>
+<line x1="100" x2="148" y1="361" y2="339" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="148" x2="196" y1="339" y2="317" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="196" x2="244" y1="317" y2="295" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="244" x2="292" y1="295" y2="273" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="292" x2="340" y1="273" y2="251" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="340" x2="388" y1="251" y2="229" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="388" x2="436" y1="229" y2="207" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<circle cx="100" cy="361" r="4" fill="#155CB2"/>
+<circle cx="100" cy="295" r="4" fill="#006F69"/>
+<circle cx="148" cy="339" r="4" fill="#155CB2"/>
+<circle cx="148" cy="295" r="4" fill="#006F69"/>
+<circle cx="196" cy="317" r="4" fill="#155CB2"/>
+<circle cx="196" cy="295" r="4" fill="#006F69"/>
+<circle cx="244" cy="295" r="4" fill="#155CB2"/>
+<circle cx="244" cy="295" r="4" fill="#006F69"/>
+<circle cx="292" cy="273" r="4" fill="#155CB2"/>
+<circle cx="292" cy="295" r="4" fill="#006F69"/>
+<circle cx="340" cy="251" r="4" fill="#155CB2"/>
+<circle cx="340" cy="295" r="4" fill="#006F69"/>
+<circle cx="388" cy="229" r="4" fill="#155CB2"/>
+<circle cx="388" cy="295" r="4" fill="#006F69"/>
+<circle cx="436" cy="207" r="4" fill="#155CB2"/>
+<circle cx="436" cy="295" r="4" fill="#006F69"/>
+<circle cx="244" cy="295" r="6.5" fill="#ffffff" stroke="#9D500A" stroke-width="3"/>
+<text x="268" y="436" font-size="18" text-anchor="middle" fill="#9D500A" font-weight="700">64K 时两路各读 4 MiB</text>
+<text x="606" y="175" font-size="18" text-anchor="start" fill="#102C4D" font-weight="700">点积运算量（2²⁰ FLOPs）</text>
+<text x="592" y="366" font-size="14" text-anchor="end" fill="#516782" font-weight="400">2</text>
+<line x1="606" x2="942" y1="361" y2="361" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="606" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">8K</text>
+<text x="592" y="344" font-size="14" text-anchor="end" fill="#516782" font-weight="400">4</text>
+<line x1="606" x2="942" y1="339" y2="339" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="654" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">16K</text>
+<text x="592" y="322" font-size="14" text-anchor="end" fill="#516782" font-weight="400">8</text>
+<line x1="606" x2="942" y1="317" y2="317" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="702" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">32K</text>
+<text x="592" y="300" font-size="14" text-anchor="end" fill="#516782" font-weight="400">16</text>
+<line x1="606" x2="942" y1="295" y2="295" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="750" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">64K</text>
+<text x="592" y="278" font-size="14" text-anchor="end" fill="#516782" font-weight="400">32</text>
+<line x1="606" x2="942" y1="273" y2="273" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="798" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">128K</text>
+<text x="592" y="256" font-size="14" text-anchor="end" fill="#516782" font-weight="400">64</text>
+<line x1="606" x2="942" y1="251" y2="251" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="846" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">256K</text>
+<text x="592" y="234" font-size="14" text-anchor="end" fill="#516782" font-weight="400">128</text>
+<line x1="606" x2="942" y1="229" y2="229" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="894" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">512K</text>
+<text x="592" y="212" font-size="14" text-anchor="end" fill="#516782" font-weight="400">256</text>
+<line x1="606" x2="942" y1="207" y2="207" stroke="#D8E3ED" stroke-width="1" stroke-dasharray="none"/>
+<text x="942" y="386" font-size="14" text-anchor="middle" fill="#516782" font-weight="400">1M</text>
+<line x1="798" x2="798" y1="196" y2="361" stroke="#849BB3" stroke-width="1.6" stroke-dasharray="4 4"/>
+<line x1="606" x2="942" y1="273" y2="273" stroke="#006F69" stroke-width="3" stroke-dasharray="none"/>
+<line x1="606" x2="654" y1="361" y2="339" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="654" x2="702" y1="339" y2="317" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="702" x2="750" y1="317" y2="295" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="750" x2="798" y1="295" y2="273" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="798" x2="846" y1="273" y2="251" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="846" x2="894" y1="251" y2="229" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<line x1="894" x2="942" y1="229" y2="207" stroke="#155CB2" stroke-width="3" stroke-dasharray="none"/>
+<circle cx="606" cy="361" r="4" fill="#155CB2"/>
+<circle cx="606" cy="273" r="4" fill="#006F69"/>
+<circle cx="654" cy="339" r="4" fill="#155CB2"/>
+<circle cx="654" cy="273" r="4" fill="#006F69"/>
+<circle cx="702" cy="317" r="4" fill="#155CB2"/>
+<circle cx="702" cy="273" r="4" fill="#006F69"/>
+<circle cx="750" cy="295" r="4" fill="#155CB2"/>
+<circle cx="750" cy="273" r="4" fill="#006F69"/>
+<circle cx="798" cy="273" r="4" fill="#155CB2"/>
+<circle cx="798" cy="273" r="4" fill="#006F69"/>
+<circle cx="846" cy="251" r="4" fill="#155CB2"/>
+<circle cx="846" cy="273" r="4" fill="#006F69"/>
+<circle cx="894" cy="229" r="4" fill="#155CB2"/>
+<circle cx="894" cy="273" r="4" fill="#006F69"/>
+<circle cx="942" cy="207" r="4" fill="#155CB2"/>
+<circle cx="942" cy="273" r="4" fill="#006F69"/>
+<circle cx="798" cy="273" r="6.5" fill="#ffffff" stroke="#9D500A" stroke-width="3"/>
+<text x="774" y="436" font-size="18" text-anchor="middle" fill="#9D500A" font-weight="700">128K 时两路各做 2²⁵ FLOPs</text>
+<line x1="518" x2="518" y1="153" y2="446" stroke="#C8D7E6" stroke-width="1" stroke-dasharray="none"/>
+</svg>
