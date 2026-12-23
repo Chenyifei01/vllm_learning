@@ -1,0 +1,56 @@
+{
+  "id": "rmsnorm-fp32-demo",
+  "origin": "demo",
+  "context": {
+    "operator": "RMSNorm", "shape": "4096x4096", "dtype": "fp32", "layout": "ND",
+    "soc": "Ascend950DT", "device": "simulated", "mode": "SIMD", "aiv": 56,
+    "cache": "warm", "frequency": "simulated-fixed", "mhz": 1650, "scope": "kernel",
+    "inputs": "demo-normal", "golden": "demo-rmsnorm-y-only", "build": "rms-v1"
+  },
+  "verification": {"passed": true, "record": "模拟精度记录"},
+  "timing": {
+    "record": "模拟计时，所有数字用于演示",
+    "independent": true, "holdout": true,
+    "samples_us": [57.1,57.3,57.2,57.1,57.4,57.2,57.1,57.1,57.5,57.2,
+                   57.3,57.1,57.4,57.4,57.1,57.3,57.4,57.3,57.2,57.4]
+  },
+  "tensors": [
+    {"name": "x", "io": "read", "shape": [4096,4096], "dtype": "fp32"},
+    {"name": "gamma", "io": "read", "shape": [4096], "dtype": "fp32"},
+    {"name": "y", "io": "write", "shape": [4096,4096], "dtype": "fp32"}
+  ],
+  "resources": [
+    {
+      "kind": "reference", "resource": "GM-copy", "soc": "Ascend950DT",
+      "cache": "warm", "scope": "kernel", "unit": "B", "work": "logical_bytes",
+      "per_us": 2400000, "source": "模拟相同访问模式的微基准，仅展示参照"
+    }
+  ],
+  "vf": [
+    {"op": "Mul", "dtype": "fp32", "elements": 50331648, "max_core_elements": 909312},
+    {"op": "Sqrt", "dtype": "fp32", "elements": 4096, "max_core_elements": 74}
+  ],
+  "search": {
+    "paired_holdout": true, "pending": [],
+    "trials": [
+      {
+        "direction": "algorithm", "base": "rms-v1", "build": "tree-reduce",
+        "correct": true, "record": "模拟配对 A",
+        "pairs_us": [[57.1,57.0],[57.2,57.3],[57.3,57.1],[57.4,57.5],[57.5,57.1],[57.1,57.2],
+                     [57.2,57.4],[57.4,57.2],[57.2,57.2],[57.3,57.1],[57.4,57.2],[57.2,57.1]]
+      },
+      {
+        "direction": "tiling", "base": "rms-v1", "build": "two-rows",
+        "correct": true, "record": "模拟配对 B",
+        "pairs_us": [[57.1,57.8],[57.2,58.0],[57.3,58.2],[57.4,58.3],[57.5,58.1],[57.1,58.3],
+                     [57.3,58.2],[57.2,58.3],[57.4,58.2],[57.3,58.4],[57.1,58.2],[57.4,58.1]]
+      },
+      {
+        "direction": "pipeline", "base": "rms-v1", "build": "prefetch",
+        "correct": true, "record": "模拟配对 C",
+        "pairs_us": [[57.2,56.9],[57.1,56.8],[57.4,56.9],[57.2,56.8],[57.3,56.7],[57.4,56.9],
+                     [57.3,56.9],[57.2,56.8],[57.3,56.9],[57.3,56.9],[57.3,56.6],[57.5,56.7]]
+      }
+    ]
+  }
+}

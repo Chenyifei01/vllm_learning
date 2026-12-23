@@ -1,0 +1,34 @@
+---
+name: ascend950-perf-judge
+description: 从 Python Golden 离线设计 Ascend 950PR、950DT 算子，生成支持的 Ascend C 候选，调用 CANNBot 复核缓冲区与历史采集，依据独立计时和 msOpProf 证据决定继续搜索、切换设计、复测或停止。
+---
+
+# Ascend 950 算子评估
+
+本技能在本仓库内调用 [评估程序](../../../ascend950_agent/judge.py)。以仓库根目录运行，输入格式与决策定义见 [设计与使用说明](../../../ascend950_agent/README.md)。
+
+## 选择入口
+
+- 对支持生成的同形 FP32 逐元素图，按[逐元素实板说明](../../../ascend950_agent/offline/README.md#逐元素实板实验和回放)在已授权且空闲的健康设备运行 `offline.board`。完成后用同一 Golden 和规格加 `--replay` 核对。检查时间顺序漂移，复测时使用新目录并保留前次结论。单次采集只用于诊断。
+
+- 不使用设备时优先读[离线说明](../../../ascend950_agent/offline/README.md)。对静态张量表达式和输入规格，运行 `python -X utf8 -m ascend950_agent.offline plan <Golden.py> --spec <规格.json> --out <新目录>`。已安装可信 CANNBot 时先 doctor，再加 --cannbot 检查配槽。支持生成的图可以加 --check-host。已有目录用 --verify。缺少硬件预算时保留缺项，不将示例场景视为设备事实。
+- 离线比较历史 CSV 用 `python -X utf8 -m ascend950_agent.offline profile <目录A> <目录B> --cannbot`。按绝对读写量、绝对耗时、占比解释变化。没有采集身份的历史记录仅作旁证。只将独立确认且可追溯的单方向实板实验通过 remember 存入本地经验目录。
+- 950DT FP32 RMSNorm 若契约为连续 x[R,4096]、gamma[4096]、epsilon=1e-6 且只输出 y，按 [RMSNorm 实验说明](../../../ascend950_agent/rmsnorm/README.md)先执行 plan。使用 simulate 和 trace 检查单核设备代码。在已授权且空闲的健康设备上用 collect 自动验证九个版本、采集 msOpProf、搜索并独立确认。完成后用 replay 核对全流程，区分单变量实验与多变量 control。若契约不匹配，不得替换用户的精度、输入或输出。仿真记录不能当作上板性能证据。
+- 需要标定时读[微基准说明](../../../ascend950_agent/bench/README.md)。先预览计划，再在已授权且空闲的设备上运行 collect。使用 report 核查多轮原始记录。自动接入时给 judge 传入每一轮的 `--calibration`，不要挑最快轮次。轮换地址不能直接当作冷缓存。标定只产生经验参照。
+- 只有 golden 或源码时，列出输出契约、不可省略的读写和至少一个可替代的计算流。按实际命中的分支计算各自的流量、指令、最重核和临时空间。输出缺少的测试证据与优先实验。
+- 有上板 CSV 时，用 `python -X utf8 ascend950_agent/judge.py --profile <单次采集目录> --json`。多个目录重复传入 `--profile`。先核对设备与版本、输入、缓存及采集范围。无法绑定来源时保留为旁证。
+- 有冻结的用例与测试记录时，按说明生成每个关键场景的输入文件，用 `python -X utf8 ascend950_agent/judge.py <用例文件...> --json` 做一次联合判断。以程序的数值、状态和决策为准。不要为了通过调整精度、目标、样本或物理上界。
+
+## 离线角色与交接
+
+1. 分析角色核对 graph 和 analysis 的输入输出、有效子图、归约轴、广播和数据类型。遇到不支持的语义，保留原 Golden，明确缺口，禁止静默改写参考结果。
+2. 设计角色核对 design 的每块边界、物化值、工作区和槽位大小。查阅本机 ops-design-paradigms、ascendc-tiling-design 时只取匹配的算子族和语言。将尚未核实的实现约束写入待办。
+3. 开发角色按 next 固定一个改动，从 generated 中选对照与候选。若为空，按 handoff 补充设计。不得将未验证的源码称为可部署版本。
+4. 评审角色独立复算，核对反证条件，记录未决风险。CPU 结果、配槽通过、历史采集均不得升级为实板验收。完整 CANNBot 性能调优工作流只在另有明确具体调优任务、环境与基线齐备时派发。
+
+## 复核与行动
+
+1. 逐项核对记录和原始数据。核实 SKU 是 PR 还是 DT，可用核数、频率和构建标识一致。Block Dim 只表示任务划分。单次 Task Duration 无法代替独立计时。示例仅能推演。
+2. 对每项物理下界给出所有合法实现都必须承担的工作量和同边界吞吐上界的独立依据。主动寻找反例，包括缓存命中、广播、融合、跨行重用、不同计算图和重排。任何一项未证实就降为 reference 或 plan。不要替他人签署 reviewer、回填历史场景标识或把微基准吞吐写成物理上界。
+3. 用绝对工作量和时间解释占比变化。每次给出优先级最高的一个实验，写清改动、保持不变的条件、预计改变的计数器、墙钟验证方式及会推翻假设的结果。收益不可量化时写未知。
+4. 分场景报告物理证据、经验参照、搜索动作和缺口。只有真实材料经复核且 eligible_near_bound 为真时，才能陈述在指定假设和阈值下接近极限。未列出的 shape 或其他 SKU 不能沿用结论。STOP_SEARCH 和 BUDGET_EXHAUSTED 均不证明最优。

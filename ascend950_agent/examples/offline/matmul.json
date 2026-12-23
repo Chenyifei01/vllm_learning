@@ -1,0 +1,16 @@
+{
+  "operator": "MatMul",
+  "inputs": {
+    "a": {
+      "shape": [192, 4096],
+      "dtype": "fp32"
+    },
+    "b": {
+      "shape": [4096, 512],
+      "dtype": "fp32"
+    }
+  },
+  "target": {
+    "soc": "Ascend950DT"
+  }
+}

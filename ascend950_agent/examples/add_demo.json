@@ -1,0 +1,42 @@
+{
+  "id": "add-bf16-demo",
+  "origin": "demo",
+  "context": {
+    "operator": "Add", "shape": "4096x4096", "dtype": "bf16", "layout": "ND",
+    "soc": "Ascend950PR", "device": "simulated", "mode": "SIMD", "aiv": 48,
+    "cache": "cold", "frequency": "simulated-fixed", "scope": "kernel",
+    "inputs": "demo-independent-dense", "golden": "demo-add-v1", "build": "demo-v3"
+  },
+  "verification": {"passed": true, "record": "虚构的测试记录，仅演示判定"},
+  "timing": {
+    "record": "虚构的独立批次，所有数据和资源参数均为假设",
+    "independent": true, "holdout": true,
+    "samples_us": [65.1, 65.2, 65.0, 65.3, 65.4, 65.0, 65.2, 65.1, 65.2, 65.1,
+                   65.3, 65.1, 65.2, 65.3, 65.1, 65.0, 65.4, 65.1, 65.2, 65.3]
+  },
+  "tensors": [
+    {"name": "x", "io": "read",  "shape": [4096,4096], "dtype": "bf16"},
+    {"name": "y", "io": "read",  "shape": [4096,4096], "dtype": "bf16"},
+    {"name": "z", "io": "write", "shape": [4096,4096], "dtype": "bf16"}
+  ],
+  "resources": [
+    {
+      "kind": "bound", "resource": "GM-interface", "basis": "physical",
+      "soc": "Ascend950PR", "cache": "cold", "scope": "kernel",
+      "unit": "B", "work": 100663296, "per_us": 1600000,
+      "necessity": "假设独立、无别名的两个输入和一个输出必须各穿过该接口一次，完成前写出。",
+      "capacity": "假设同一接口双向合计每微秒至多传输 1600000 B。",
+      "source": "教学假设，非芯片实测或规格", "reviewer": "demo"
+    },
+    {
+      "kind": "reference", "resource": "GM-mixed-copy", "soc": "Ascend950PR",
+      "cache": "cold", "scope": "kernel", "unit": "B", "work": "logical_bytes",
+      "per_us": 1560000, "source": "假设的同规模两读一写搬运基准"
+    },
+    {
+      "kind": "plan", "resource": "VF-add", "soc": "Ascend950PR",
+      "cache": "cold", "scope": "kernel", "unit": "element", "work": 16777216,
+      "per_us": 800000, "source": "本次 SIMD 实现的假设吞吐"
+    }
+  ]
+}

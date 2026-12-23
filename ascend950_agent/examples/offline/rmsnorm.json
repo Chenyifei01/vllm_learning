@@ -1,0 +1,18 @@
+{
+  "operator": "RMSNorm",
+  "inputs": {
+    "x": {
+      "shape": [4096, 4096],
+      "dtype": "fp32"
+    },
+    "gamma": {
+      "shape": [4096],
+      "dtype": "fp32"
+    }
+  },
+  "target": {
+    "soc": "Ascend950DT",
+    "aiv": 56,
+    "ub_budget_bytes": 196608
+  }
+}

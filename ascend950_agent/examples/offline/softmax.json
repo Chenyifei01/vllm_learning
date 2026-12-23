@@ -1,0 +1,14 @@
+{
+  "operator": "Softmax",
+  "inputs": {
+    "x": {
+      "shape": [1001, 4093],
+      "dtype": "fp32"
+    }
+  },
+  "target": {
+    "soc": "Ascend950DT",
+    "aiv": 56,
+    "ub_budget_bytes": 196608
+  }
+}

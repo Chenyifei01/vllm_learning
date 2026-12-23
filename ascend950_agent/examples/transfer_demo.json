@@ -1,0 +1,23 @@
+{
+  "id": "calibration-link-demo",
+  "origin": "demo",
+  "context": {
+    "operator": "Add", "shape": "2048x2048", "dtype": "fp32", "layout": "ND",
+    "contiguous": true, "soc": "Ascend950DT", "device": "simulated",
+    "mode": "SIMD", "aiv": 56, "blocks": 56, "slots": 1, "cache": "warm",
+    "frequency": "simulated-fixed", "scope": "acl_event_batch", "repeats": 32,
+    "inputs": "demo-dense", "golden": "demo-add-fp32", "build": "simulated-implementation"
+  },
+  "tensors": [
+    {"name": "x", "io": "read", "shape": [2048, 2048], "dtype": "fp32"},
+    {"name": "y", "io": "read", "shape": [2048, 2048], "dtype": "fp32"},
+    {"name": "out", "io": "write", "shape": [2048, 2048], "dtype": "fp32"}
+  ],
+  "verification": {"passed": true, "record": "模拟校验记录"},
+  "timing": {
+    "record": "独立构造的示范数据，非上板耗时",
+    "independent": true, "holdout": true,
+    "samples_us": [46.0, 46.1, 45.9, 46.1, 46.2, 46.2, 46.0, 46.1, 45.9, 46.2,
+                   46.0, 46.1, 45.9, 46.2, 46.1, 46.0, 46.3, 46.2, 46.0, 46.1]
+  }
+}
