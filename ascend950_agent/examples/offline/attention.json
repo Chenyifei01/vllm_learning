@@ -1,0 +1,23 @@
+{
+  "operator": "FlashAttention",
+  "inputs": {
+    "q": {
+      "shape": [3584, 128],
+      "dtype": "fp16"
+    },
+    "k": {
+      "shape": [512, 128],
+      "dtype": "fp16"
+    },
+    "v": {
+      "shape": [512, 128],
+      "dtype": "fp16"
+    }
+  },
+  "target": {
+    "soc": "Ascend950DT",
+    "aic": 28,
+    "aiv": 56,
+    "ub_budget_bytes": 196608
+  }
+}

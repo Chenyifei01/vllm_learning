@@ -22,6 +22,9 @@ def describe(graph):
         if op == "matmul":
             tags.add("Contraction")
             row["multiply_accumulates"] = count * args[0]["shape"][-1]
+        elif op == "transpose":
+            tags.add("Transpose")
+            row["axes"] = node["attrs"]["axes"]
         elif op in REDUCTIONS:
             tags.add("Reduction")
             row.update(axes=node["attrs"]["axes"], input_elements=prod(args[0]["shape"]))
@@ -101,6 +104,8 @@ def _fits_emit(graph):
 def _domain(graph, desc):
     """Return a work unit and its tensor footprint, or a reason to avoid unsafe splitting."""
     tensors = [n for n in graph["nodes"] if n["op"] != "const"]
+    if any(n["op"] == "transpose" for n in tensors):
+        return dict(reason="转置会改变行列映射，即使方阵形状不变也需单独规划布局和分块。")
     ids = {n["id"]: n for n in tensors}
     if desc["family"] == "elementwise" and "Broadcast" not in desc["tags"]:
         if any(n["shape"] != tensors[0]["shape"] for n in tensors):

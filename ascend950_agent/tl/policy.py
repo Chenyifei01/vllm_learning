@@ -3,7 +3,7 @@ from statistics import median
 
 from ..evaluator import ORDERED_PROTOCOL, context_id, evaluate, require
 from ..rmsnorm.policy import ordered_baselines, schedule, split
-from .plan import ATOL, RTOL, signature
+from .plan import signature, tolerances
 
 REPEATS = 32
 WARMUP = 3
@@ -19,6 +19,9 @@ def direction(a, b):
         changes.append("pipeline")
     if any(a.get(k) != b.get(k) for k in ("mode", "threads", "normalize", "reuse")):
         changes.append("algorithm")
+    for key in ("fused", "reciprocal"):
+        if a.get(key) != b.get(key):
+            changes.append("algorithm")
     return changes[0] if len(changes) == 1 else "control"
 
 
@@ -65,6 +68,7 @@ def confirmation(design, settings, meta, checks, read):
     seed, batches, limit = settings["seed"], settings["batches"], settings["rounds"]
     base, steps = screen(ids, read, seed)
     variants = design["variants"]
+    atol, rtol = tolerances(design)
     build = {i: checks[str(i)]["build"] for i in ids}
     rounds = []
     alpha = 0.05 / (limit * (1 + 3 * (len(ids) - 1)))
@@ -78,12 +82,13 @@ def confirmation(design, settings, meta, checks, read):
                    scenario=design["scenario"], inputs=checks[str(base)]["checks"][0]["dataset"]["inputs"],
                    device=settings["device"], frequency=settings["frequency"], cache="warm", seed=seed,
                    scope="torch_npu_graph_event", repeats=REPEATS, warmup=WARMUP, round=j,
-                   baseline_protocol=ORDERED_PROTOCOL, order_sha256=signature(order), atol=ATOL, rtol=RTOL)
+                   baseline_protocol=ORDERED_PROTOCOL, order_sha256=signature(order), atol=atol, rtol=rtol)
         tensors = [dict(t) for t in design["tensors"]]
         if design["kind"] == "rmsnorm":
             tensors[1]["passes"] = v["blocks"]
+        if design["kind"] == "attention":
+            tensors[1]["passes"] = tensors[2]["passes"] = design["m"] // v["tile"]
         if design["kind"] == "matmul_relu":
-            ctx.update(atol=0, rtol=0)
             tiles = (design["m"] // v["tile"]) * (design["n"] // v["width"])
             for t, side, count in zip(tensors, ("left", "right"),
                                       (design["m"] // v["tile"], design["n"] // v["width"])):

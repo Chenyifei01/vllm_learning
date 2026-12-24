@@ -8,9 +8,9 @@ from ..offline.agent import sha
 from . import feedback
 from .debug import diagnose
 from .pipeline import diagnostic
-from .plan import ATOL, RTOL, dataset, load, signature
+from .plan import MIXED, dataset, load, signature, tolerances
 from .policy import confirmation
-from .pto_routes import verify_lowered
+from .pto_routes import verify_mix
 from .softmax_contract import validate_row_check
 
 
@@ -33,11 +33,11 @@ def replay(root):
     require(settings == expected_settings, "实验顺序与基线采集不符")
     checks = read("checks")
     meta, entries = checks["meta"], checks["entries"]
-    mixed = design["kind"] == "matmul_relu"
+    mixed = design["kind"] in MIXED
     if mixed:
         require(meta.get("aic") == design["target"]["aic"] and meta["backend"] == "pto",
                 "MIX 的 AIC 核数或后端不匹配")
-    atol, rtol = (0, 0) if mixed else (ATOL, RTOL)
+    atol, rtol = tolerances(design)
     if pilot_checks is not None:
         require(meta == pilot_checks["meta"] and all(entries.get(k) == c for k, c in pilot_checks["entries"].items()),
                 "探索与确认阶段的设备、构建或精度不同")
@@ -79,7 +79,7 @@ def replay(root):
         if mixed:
             raw = (root / f"lowered-v{i}.txt").read_bytes()
             require(sha(raw) == artifact["lowered"] and
-                    verify_lowered(raw.decode(), variant["symbol"], design["pre_relu"]) == artifact["routes"],
+                    verify_mix(raw.decode(), variant["symbol"], design) == artifact["routes"],
                     "MIX 生成代码或直通路径与实测构建不符")
         require(artifact["source"] == variant["sha256"] and
                 re.fullmatch("[0-9a-f]{64}", artifact["lowered"]) and

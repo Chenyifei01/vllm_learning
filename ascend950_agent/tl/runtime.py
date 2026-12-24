@@ -13,9 +13,9 @@ from ..judge import read_case
 from ..offline.agent import sha
 from . import feedback
 from .debug import diagnose, mismatch
-from .plan import ATOL, RTOL, dataset, load, save, signature
+from .plan import MIXED, dataset, load, save, signature, tolerances
 from .policy import REPEATS, WARMUP, confirmation
-from .pto_routes import verify_lowered
+from .pto_routes import verify_mix
 from .softmax_contract import properties
 
 GUARD = 64
@@ -62,7 +62,7 @@ class Buffers:
     def __init__(self, torch, design, seeds):
         self.torch = torch
         self.softmax = design["kind"] == "softmax"
-        self.exact = design["kind"] == "matmul_relu"
+        self.atol, self.rtol = tolerances(design)
         self.shape = design["tensors"][-1]["shape"]
         self.data = [dataset(design, seed) for seed in seeds]
         self.inputs = [torch.from_numpy(x).npu() for x in self.data[0][0]]
@@ -85,7 +85,7 @@ class Buffers:
         for x, base in zip(self.inputs, inputs):
             require(np.array_equal(x.cpu().numpy(), base), "输入保护区或只读输入被改写")
         x = data[GUARD:-GUARD]
-        result = mismatch(x, expected, 0 if self.exact else ATOL, 0 if self.exact else RTOL, self.shape)
+        result = mismatch(x, expected, self.atol, self.rtol, self.shape)
         if self.softmax:
             result["row_check"] = properties(x, self.shape)
             result["passed"] = result["passed"] and result["row_check"]["passed"]
@@ -134,7 +134,7 @@ def execute(root, settings, design, profile, *, explore=False):
             hardware["runtime_soc"].split("_")[0] == design["target"]["soc"] and
             hardware["aiv"] == design["target"]["aiv"], "设备或可用核数和设计不符")
     meta = dict(hardware, arch=settings["arch"])
-    if design["kind"] == "matmul_relu":
+    if design["kind"] in MIXED:
         require(hardware["backend"] == "pto" and hardware["aic"] == design["target"]["aic"]
                 and hardware["aiv"] == 2 * hardware["aic"], "MIX 需要匹配的 PTO 环境及 1:2 的 AIC/AIV 配置")
     else:
@@ -160,9 +160,9 @@ def execute(root, settings, design, profile, *, explore=False):
                 (root / f"compile-v{i}.log").write_text(trace, encoding="utf-8")
                 checks[str(i)] = dict(status="compile_error", diagnosis=failure)
                 continue
-            if design["kind"] == "matmul_relu":
+            if design["kind"] in MIXED:
                 lowered = kernel.get_kernel_source()
-                info["routes"] = verify_lowered(lowered, v["symbol"], design["pre_relu"])
+                info["routes"] = verify_mix(lowered, v["symbol"], design)
                 if profile is None and not explore:
                     with (root / f"lowered-v{i}.txt").open("xb") as f:
                         f.write(lowered.encode())

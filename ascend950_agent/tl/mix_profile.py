@@ -1,4 +1,4 @@
-"""Read a single MatMul + ReLU MIX launch with one AIC and two AIVs per block."""
+"""Read a single MIX launch with one AIC and two AIVs per block."""
 
 import math
 from pathlib import Path
@@ -44,7 +44,27 @@ def _values(rows, field, *, optional=False):
         raise ValueError(f"{field} 有缺失或非法读数") from error
 
 
-def _memory(groups, metrics, warnings, planned_l1_bytes):
+def _attention_residual(rows, planned_l1_bytes):
+    """Record only the paired 128 B residual pattern, without assigning a cause."""
+    expected = planned_l1_bytes / len(rows) / 1024
+    # Equal query partitions must have the same read count after removing
+    # the paired increment. Use unaffected blocks in this very launch.
+    base = min(_values(rows, "GM_to_L1_datas(KB)"))
+    if not expected <= base <= expected * 1.02:
+        return []
+    blocks = []
+    for row in rows:
+        read, write, l1, gm = (_values([row], k + "_datas(KB)")[0] for k in (
+            "read_main_memory", "write_main_memory", "GM_to_L1", "L0C_to_GM"))
+        if (read != l1 or write != gm or gm not in (0, 0.125)
+                or l1 != base + gm):
+            return []
+        if gm:
+            blocks.append(int(row["block_id"]))
+    return sorted(blocks)
+
+
+def _memory(groups, metrics, warnings, planned_l1_bytes, attention):
     for role, paths in _TRANSFERS.items():
         for direction in paths:
             values = _values(groups[role], direction + "_datas(KB)",
@@ -59,7 +79,11 @@ def _memory(groups, metrics, warnings, planned_l1_bytes):
     if not planned_l1_bytes / 2 <= kb * 1024 <= planned_l1_bytes * 2:
         raise ValueError(f"GM 到 L1 计数异常（实测 {kb:g} KB，计划 {planned_l1_bytes / 1024:g} KiB）")
     if metrics["l0c_to_gm_kb"] > 0:
-        raise ValueError("检测到 L0C 到 GM 写回，与该内核的片上交接设计不符")
+        residual = _attention_residual(groups["aic"], planned_l1_bytes) if attention else []
+        if not residual:
+            raise ValueError("检测到 L0C 到 GM 写回，与该内核的片上交接设计不符")
+        metrics["residual_blocks"] = residual
+        warnings.append("部分 AIC 各有 128 B 配对读写，来源未明。保留原始计数，不能据此断言 GM 零写回。")
 
 
 def _pipelines(groups, metrics, warnings):
@@ -106,7 +130,7 @@ def _experiment(metrics):
                 falsifier="若预期现象未出现或精度合格后独立配对计时无收益，撤销该假设。")
 
 
-def observe_mix(folder, blocks, planned_l1_bytes):
+def observe_mix(folder, blocks, planned_l1_bytes, *, attention=False):
     """Gate feedback on complete role coverage and plausible per-launch counters."""
     basic, metrics, warnings = {}, {}, []
     experiment = issue = None
@@ -128,7 +152,7 @@ def observe_mix(folder, blocks, planned_l1_bytes):
             if table not in files:
                 raise ValueError(f"缺少 {table}.csv")
             groups[table] = _groups(files[table], blocks)
-        _memory(groups["Memory"], metrics, warnings, planned_l1_bytes)
+        _memory(groups["Memory"], metrics, warnings, planned_l1_bytes, attention)
         _pipelines(groups["PipeUtilization"], metrics, warnings)
         for role, rows in groups["L2Cache"].items():
             for access in ("read", "write"):

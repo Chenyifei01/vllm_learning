@@ -16,7 +16,7 @@ from ..offline.profiling import observe
 from . import feedback
 from .debug import diagnose
 from .mix_profile import observe_mix
-from .plan import expand, load, save, signature, write
+from .plan import MIXED, expand, load, save, signature, write
 
 METRICS = "PipeUtilization,Memory,L2Cache"
 
@@ -63,8 +63,16 @@ def launch(root, label, args):
 
 def _diagnostic(design, folder, i):
     v = design["variants"][i]
-    if design["kind"] == "matmul_relu":
-        profile = observe_mix(folder, v["blocks"], v["gm_to_l1_bytes"])
+    if design["kind"] in MIXED:
+        profile = observe_mix(folder, v["blocks"], v["gm_to_l1_bytes"], attention=design["kind"] == "attention")
+        if design["kind"] == "attention" and profile["experiment"]:
+            hint = profile["experiment"]
+            if hint["basis"].startswith("aiv_vec_") or hint["direction"] == "algorithm":
+                hint.update(direction="algorithm", change="分开验证融合指数差与预计算分母倒数。",
+                            expected="AIV 向量或标量耗时下降，在线归一化的输出仍满足容差。")
+            elif hint["direction"] == "tiling":
+                hint.update(change="保持查询分块和流水级数，改变 KV 块宽。",
+                            expected="核对两次矩阵乘和在线归一化的负载变化，最慢工作块耗时下降。")
         basic = profile["basic"]
         require(basic.get("op_name") == v["symbol"] + "_kernel" and basic.get("op_type", "").lower() == "mix"
                 and basic.get("block_dim") == str(v["blocks"])
@@ -94,14 +102,30 @@ def _diagnostic(design, folder, i):
 
 def diagnostic(design, root, i):
     label = f"profile-v{i}"
-    report = _diagnostic(design, root / label, i)
+    residual_issue = "AIC 出现额外读写，需独立补采确认同一组分块的 128 B 配对读写。"
+
+    def sample(folder, repeat=None):
+        data = _diagnostic(design, folder, i)
+        residual = data["metrics"].get("residual_blocks")
+        if residual and not data["issue"] and residual != repeat:
+            data["issue"] = residual_issue
+            data["experiment"] = None
+        return data
+
     first = root / (label + "-first")
-    if first.exists():
-        previous = _diagnostic(design, first, i)
-        require(previous["issue"] and read_case(first / "diagnosis.json") == previous and
-                read_case(first / "launch.json") == read_case(root / f"launch-v{i}.json"),
-                "补采前的异常、启动构建或精度记录不一致")
-        report["first_attempt"] = signature(previous)
+    if not first.exists():
+        return sample(root / label)
+    previous = sample(first)
+    require(previous["issue"] and read_case(first / "diagnosis.json") == previous and
+            read_case(first / "launch.json") == read_case(root / f"launch-v{i}.json"),
+            "补采前的异常、启动构建或精度记录不一致")
+    repeated = previous["metrics"].get("residual_blocks") if previous["issue"] == residual_issue else None
+    report = sample(root / label, repeated)
+    if repeated and report["metrics"].get("residual_blocks"):
+        def memory_digest(data):
+            return next(h for name, h in data["csv"].items() if name.startswith("Memory"))
+        require(memory_digest(previous) != memory_digest(report), "补采的 Memory 表与首次完全相同，无法独立确认")
+    report["first_attempt"] = signature(previous)
     return report
 
 
@@ -142,7 +166,7 @@ def collect_profile(root, design, i):
     (root / f"launch-v{i}.json").rename(first / "launch.json")
     print(f"v{i} 计数异常，保留现场并补采一次", flush=True)
     retry = _collect_once(root, design, i)
-    if design["kind"] == "matmul_relu":
+    if design["kind"] in MIXED:
         require(not retry["issue"], "MIX 补采仍有异常，请检查对应诊断和计数器")
     return retry
 
@@ -170,7 +194,7 @@ def run(args):
     chip = probe()
     require(chip.split("_")[0] == design["target"]["soc"], "目标机型与规格不符")
     adaptive = design["kind"] in feedback.KINDS
-    if design["kind"] == "matmul_relu":
+    if design["kind"] in MIXED:
         require(os.environ["TILELANG_DEFAULT_TARGET"] == "pto", "MIX 直通验证需要 PTO 生成代码")
     config = dict(protocol=feedback.PROTOCOL if adaptive else "tl950-v1",
                   seed=args.seed, batches=args.batches, rounds=args.rounds, plan=signature(design),

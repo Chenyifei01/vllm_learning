@@ -3,7 +3,7 @@ from statistics import median
 
 from ..evaluator import require
 from ..judge import read_case
-from .plan import ATOL, RTOL, save
+from .plan import ATOL, ATTENTION_ATOL, ATTENTION_RTOL, RTOL, save
 from .softmax_contract import ROW_ATOL
 
 
@@ -11,9 +11,9 @@ def _wrapper(design, index, backend):
     v = design["variants"][index]
     shapes = [tuple(t["shape"]) for t in design["tensors"] if t["io"] == "read"]
     bits, allocation = 32, "torch.empty_like(inputs[0])"
-    if design["kind"] == "matmul_relu":
+    if design["kind"] in ("matmul_relu", "attention"):
         bits = 16
-        output = (design["m"], design["n"])
+        output = tuple(design["tensors"][-1]["shape"])
         allocation = f"torch.empty({output!r}, dtype=torch.float32, device=inputs[0].device)"
     return v["source"] + f'''
 import os
@@ -52,6 +52,40 @@ def run(*inputs):
 def _test(design):
     lines = ["import torch", "import torch_npu", "from solution import SHAPES, run", "",
              "torch.npu.set_device(0)", "torch.manual_seed(2027)"]
+    if design["kind"] == "attention":
+        return "\n".join(lines) + f'''
+SCALE = {design["scale"]!r}
+
+
+def check(q, k, v):
+    actual = run(q.npu(), k.npu(), v.npu()).cpu()
+    if actual.dtype != torch.float32 or actual.shape != (q.shape[0], v.shape[1]):
+        raise AssertionError("Expected an [M, 128] FP32 matrix")
+    if not torch.isfinite(actual).all():
+        raise AssertionError("Attention output must be finite")
+    # Split queries only. Each FP64 softmax covers all keys in a single reduction.
+    kt, values = k.double().T, v.double()
+    for start in range(0, q.shape[0], 128):
+        rows = slice(start, start + 128)
+        scores = (q[rows].double() @ kt) * SCALE
+        expected = torch.softmax(scores, dim=-1) @ values
+        torch.testing.assert_close(actual[rows].double(), expected,
+                                   atol={ATTENTION_ATOL!r}, rtol={ATTENTION_RTOL!r})
+    return actual.shape
+
+
+check(*(torch.randn(shape, dtype=torch.float32, device="cpu").half() for shape in SHAPES))
+q, k, v = [torch.empty(shape, dtype=torch.float32, device="cpu").uniform_(-0.5, 0.5).half() for shape in SHAPES]
+# Uniform weights, early and late maxima, then tied peaks across the first tile boundary.
+q[:4].zero_()
+q[1, 0], q[2, 0], q[3, 1] = 64, -64, 64
+k[:, :2].zero_()
+k[0, 0], k[-1, 0] = 64, -64
+peaks = [127, 128] if k.shape[0] > 128 else [0, 127]
+k[peaks, 1] = 64
+shape = check(q, k, v)
+print("PASS", tuple(shape))
+'''
     if design["kind"] == "matmul_relu":
         left = "torch.relu(x.double())" if design.get("pre_relu", False) else "x.double()"
         return "\n".join(lines) + f'''
@@ -141,8 +175,11 @@ def report(design, result, root):
     v = design["variants"][i]
     judge = result["judge"]
     times = judge["timing_us"]
+    attention = design["kind"] == "attention"
+    tile = f"{v['tile']}×{v['width']}" if attention else v["tile"]
+    stages = "请求流水级数" if attention else "流水级数"
     lines = [f"# {design['query']['operator']} · TileLang 实验", "",
-             f"本轮保留 v{i}，{v['mode']}，逻辑块 {v['blocks']}，tile {v['tile']}，流水级数 {v['stages']}。",
+             f"本轮保留 v{i}，{v['mode']}，逻辑块 {v['blocks']}，tile {tile}，{stages} {v['stages']}。",
              f"独立计时中位数 {times['median']:.4f} μs。{judge['bound_status']} / {judge['search_action']}。",
              judge["advice"], "", "计时为预热后的 NPU 图回放，每批 32 次启动，不含 Python 编译、主机拷贝和采集开销。",
              "在每轮确认前冻结版本、顺序与输入。区间按预设最大轮数及本轮候选数校正。", "",
@@ -163,7 +200,7 @@ def report(design, result, root):
         reduction = median(1 - a / b for a, b in original["pairs_us"])
         lines += ["", f"按每对起始版本 v0 的耗时为分母，本轮保留版本的降幅中位数为 {reduction:.2%}。"]
     sampled = {0, i}
-    mixed = design["kind"] == "matmul_relu"
+    mixed = design["kind"] == "matmul_relu" or attention
     if (mixed or design["kind"] == "softmax") and (root / "feedback.json").exists():
         lines += ["", "## 从采集到候选", "",
                   "探索样本只用于确定下一次采集的对象。最终筛选与独立确认重新计时。", "",
@@ -174,9 +211,11 @@ def report(design, result, root):
             sampled.add(k)
             labels = "、".join(f"v{v['id']}" for v in data["added"]) or "无"
             lines.append(f"|v{k}|{data['basis'] or '无可用信号'}|{data['value'] or '—'}|{labels}|")
-    if mixed:
-        records = read_case(root / "checks.json")["entries"]
-        calls = records[str(i)]["artifact"]["routes"]
+    checks = read_case(root / "checks.json")["entries"]
+    if attention:
+        lines += _attention_report(design, i, checks)
+    elif mixed:
+        calls = checks[str(i)]["artifact"]["routes"]
         lines += ["", "## Cube 与 Vector 片上数据通路", "",
                   f"M={design['m']}，K={design['k']}，N={design['n']}。FP16 输入，FP32 累加和输出。",
                   f"生成的 PTO 代码含 {calls['mte_l0c_ub']} 处 L0C → UB、{calls['mte_ub_l1']} 处 UB → L1、"
@@ -190,12 +229,11 @@ def report(design, result, root):
             side = {"none": "无", "left": "左", "right": "右"}[item["reuse"]]
             lines.append(f"|[v{k}](v{k}.py)|{item['tile']}×{item['width']}|{item['blocks']}|"
                          f"{item['stages']}|{side}|{item['gm_to_l1_bytes']}|{item['ub_to_l1_bytes']}|"
-                         f"{item['l0c_to_ub_bytes']}|{records[str(k)]['status']}|")
+                         f"{item['l0c_to_ub_bytes']}|{checks[str(k)]['status']}|")
         lines += ["", "筛选时使用可精确累加的二进制小数，要求与 FP64 参考逐点相等。"
                   "独立交付测试额外检查随机 FP16 输入，误差限按 FP32 累加长度和绝对乘积和计算。"]
     elif design["kind"] == "softmax" and (root / "feedback.json").exists():
         lines += ["", "|版本|模式|逻辑块|流水级数|归一化|校验结果|", "|---|---|---:|---:|---|---|"]
-        checks = read_case(root / "checks.json")["entries"]
         for item in design["variants"]:
             k = item["id"]
             norm = "除法" if item["normalize"] == "divide" else "乘倒数"
@@ -215,10 +253,18 @@ def report(design, result, root):
             lines.append("- " + d["issue"])
         elif mixed:
             m = d["metrics"]
+            note = "各项均值无法证明流水重叠。" if attention else "流水可重叠。"
             lines.append(f"- v{k} 的 GM → L1 和 L0C → GM 计数为 {m['gm_to_l1_kb']:.2f} KB 和 "
                          f"{m['l0c_to_gm_kb']:.2f} KB。AIC 的 Cube、FixPipe 和 AIV 的 Vector 平均耗时"
                          f"依次为 {m['aic_cube_mean_us']:.4f}、{m['aic_fixpipe_mean_us']:.4f}、"
-                         f"{m['aiv_vec_mean_us']:.4f} μs，流水可重叠。")
+                         f"{m['aiv_vec_mean_us']:.4f} μs，{note}")
+            if attention:
+                if m.get("residual_blocks"):
+                    lines.append(f"- 两次采集均在 AIC 分块 {m['residual_blocks']} 观察到各 128 B 配对读写。"
+                                 "来源未明，保留全量计数。PTO 中无对应显式写回，不能断言 GM 零写回。")
+                reads = f"为 {m['gm_to_ub_kb']:.2f} KB" if "gm_to_ub_kb" in m else "缺失"
+                writes = f"为 {m['ub_to_gm_kb']:.2f} KB" if "ub_to_gm_kb" in m else "缺失"
+                lines.append(f"- v{k} 的 GM → UB 计数{reads}，UB → GM 计数{writes}。")
         elif design["kind"] == "softmax":
             m = d["metrics"]
             if all(field in m for field in ("aiv_vec_mean_us", "aiv_mte2_mean_us", "gm_to_ub_kb")):
@@ -228,7 +274,6 @@ def report(design, result, root):
         elif d["experiment"]:
             hint = d["experiment"]
             lines.append(f"- {hint.get('basis', '')} 提示可验证的假设。{hint.get('change', '')}")
-    checks = read_case(root / "checks.json")["entries"]
     for k, c in checks.items():
         if c["status"] != "pass":
             lines.append(f"- v{k} 已排除。{c['diagnosis']['message']}")
@@ -238,6 +283,45 @@ def report(design, result, root):
     lines += ["", "每个入选版本均通过两种输入和图回放校验，检查输入未被改写及输出前后保护区。"
               "保护区无法覆盖所有非法读取。结论仅限本次形状、后端与热态协议。"]
     return "\n".join(lines) + "\n"
+
+
+def _attention_report(design, index, checks):
+    selected = checks[str(index)]
+    calls = selected["artifact"]["routes"]
+    tests = selected["checks"]
+    worst = max(c["max_abs"] for c in tests)
+    relative = [c.get("max_rel") for c in tests]
+    rel = "未定义" if None in relative else f"为 {max(relative):.4g}"
+    lines = ["", "## 单头 FlashAttention 前向", "",
+             f"M={design['m']}，N={design['n']}，头维度 128，缩放系数 {design['scale']}。"
+             "Q、K、V 为 FP16，输出为 FP32。",
+             "Cube 计算 QKᵀ，经 L0C → UB 将分数按行交给两个 AIV。Vector 逐块更新 FP32 行最大值和分母，"
+             "将未归一化的指数权重转为 FP16，经 UB → L1 送回 Cube 与 V 相乘。"
+             "乘积再经 L0C → UB，由 Vector 修正并累加历史结果，最后归一化写回 GM。", "",
+             f"保留版本的 [PTO 代码](lowered-v{index}.txt) 有 {calls['run_l1_tile']} 处矩阵乘、"
+             f"{calls['mte_l0c_ub']} 处 L0C → UB、{calls['mte_ub_l1']} 处 UB → L1、"
+             f"{calls['mte_l0c_gm']} 处 L0C → GM。这些是静态调用点数。", "",
+             "流水级数是源码请求，实际重叠程度需另行验证。缓冲预算不含编译器临时空间。", "",
+             "|版本|Q×KV 分块|逻辑块|请求级数|指数计算|归一化|单个 AIV 的 UB (B)|L1 (B)|L0C (B)|验证|",
+             "|---|---|---:|---:|---|---|---:|---:|---:|---|"]
+    for v in design["variants"]:
+        k = v["id"]
+        exp = "vexpdif" if v["fused"] else "vsub + vexp"
+        norm = "乘倒数" if v["reciprocal"] else "除法"
+        lines.append(f"|[v{k}](v{k}.py)|{v['tile']}×{v['width']}|{v['blocks']}|{v['stages']}|{exp}|{norm}|"
+                     f"{v['ub_bytes']}|{v['l1_bytes']}|{v['l0c_bytes']}|{checks[str(k)]['status']}|")
+    lines += ["", "### 一次完整前向的计划搬运量", "",
+              "按所有逻辑块和双 AIV 合计。MIX 采集计数无法直接给出 L0C → UB 和 UB → L1 的实际流量。", "",
+              "|版本|GM→L1 B|GM→UB B|L0C→UB B|UB→L1 B|UB→GM B|", "|---|---:|---:|---:|---:|---:|"]
+    for v in design["variants"]:
+        lines.append(f"|v{v['id']}|{v['gm_to_l1_bytes']}|{v['gm_to_ub_bytes']}|{v['l0c_to_ub_bytes']}|"
+                     f"{v['ub_to_l1_bytes']}|{v['ub_to_gm_bytes']}|")
+    lines += ["", "### 逐点误差", "",
+              f"v{index} 在两组输入和图回放校验中的最大绝对误差为 {worst:.4g}，最大相对误差{rel}。"
+              f"逐点要求绝对误差 ≤ {ATTENTION_ATOL:g} + {ATTENTION_RTOL:g} × |参考值|。",
+              "筛选时将 FP64 参考结果转为 FP32。独立交付测试用 CPU PyTorch FP64 分块计算，"
+              "每个查询行在全部键上做 Softmax，覆盖全等分数、首尾峰值和并列峰值。"]
+    return lines
 
 
 def deliver(root, design, result):

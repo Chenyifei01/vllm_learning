@@ -1,6 +1,6 @@
 # Ascend 950 算子开发与性能评估 Agent
 
-**[TileLang 快速开始](tl/README.md)**　从 Python Golden 与张量规格生成 SIMD、SIMT 和 MIX 候选，检查编译与精度，读取 msOpProf，独立计时并交付带 PyTorch 对照的前向算子。支持连续 FP32 逐元素融合、特定末轴 RMSNorm、二维末轴 Softmax 和 FP16 输入的 [MatMul + ReLU 直通算子](tl/CV.md)。实板验证环境为 950DT 和 PTO。
+**[TileLang 快速开始](tl/README.md)**　从 Python Golden 与张量规格生成 SIMD、SIMT 和 MIX 候选，检查编译与精度，读取 msOpProf，独立计时并交付带 PyTorch 对照的前向算子。支持连续 FP32 逐元素融合、特定末轴 RMSNorm、二维末轴 Softmax，以及 FP16 输入的 [MatMul + ReLU 直通算子](tl/CV.md)和[单头 FlashAttention 前向](tl/Attention.md)。实板验证环境为 950DT 和 PTO。
 
 ```bash
 python -B -m ascend950_agent.tl plan ascend950_agent/examples/offline/softmax.py --spec ascend950_agent/examples/offline/softmax.json --out ascend950_agent/runs/first-tilelang

@@ -17,6 +17,7 @@ python -B -m ascend950_agent.tl plan "$e.py" --spec "$e.json" --out ascend950_ag
 | [RMSNorm](rms.py) | 与[示例](../examples/offline/rmsnorm.py)同构的 x[R,D]、gamma[D]、末轴均方加正 epsilon、rsqrt、缩放，仅输出 y。连续 FP32，D 为 128 至 4096 的 2 次幂。尝试两种逻辑块数、每次 1 或 2 行、单级或双级流水、SIMT 归约和显式 SIMD 归约，至多 16 个版本。 |
 | [Softmax](softmax.py) | 单输入二维连续 FP32，有限值，末轴归一化。D 为 1 至 8192，支持非对齐尾部。可用 `x.softmax(-1)`、`torch.softmax(x, dim=-1)` 或[稳定分解](../examples/offline/softmax.py)。初始最多 8 个版本，结合两次采集最多 24 个。 |
 | [Cube 与 Vector 直通](CV.md) | 连续 FP16 矩阵，FP32 累加与输出。支持 MatMul + ReLU 和左输入带前置 ReLU 的两种图。生成 L0C → UB 及 UB → L1 通路，检查 PTO 生成代码和 1:2 MIX 采集，可逐个方向测量改经 GM 的影响。 |
+| [FlashAttention 前向](Attention.md) | 单头、无掩码，连续 FP16 输入，头维 128，FP32 输出。按 KV 块在线更新 Softmax 和输出，检查 C → V → C → V 三次交接。两轮反馈最多生成 16 个版本。 |
 
 每类最多 2²⁴ 个输出元素。均匀整除分块不丢弃尾部，某些质数形状的并行度可能很低。流水条件或数据缓冲预算不满足时排除相应组合。静态解析不执行传入的 Python，也不编译用户目录里保存的头文件或候选。未支持的图可走[离线分析](../offline/README.md)，无法据此承诺生成或验证该算子。当前入口不接受任意外部 TileLang 工程。
 
@@ -56,7 +57,7 @@ python -B -m ascend950_agent.tl debug "$r/seed-950/tune.log" --stage compile
 ```
 
 - [诊断](debug.py)只输出分类和检查步骤，原始日志留在本地。运行失败先看 `failure.json` 和对应日志。设备故障、越界或基线不正确终止实验。直接检测到尚未编译和启动时的特定选卡错误，最多重试两次。已采样时禁止自动丢弃后重跑。
-- 已识别的非基线 UB、流水、降级编译失败可隔离，保留诊断并试其他版本。向量算子按 `2e-6 + 1e-5 × abs(reference)` 逐点检查。MIX 使用[可精确累加的输入和随机 FP16 交付测试](CV.md)。`checks.json` 记录首错坐标、最大误差和非有限数。精度失败不能进入计时。数据保护区和只读输入复查不能代替专门的内存检查。
+- 已识别的非基线 UB、流水、降级编译失败可隔离，保留诊断并试其他版本。向量算子按 `2e-6 + 1e-5 × abs(reference)` 逐点检查。MatMul + ReLU 使用[可精确累加的输入和随机 FP16 交付测试](CV.md)。[注意力](Attention.md)按 FP16 中间权重单独设置容差。`checks.json` 记录首错坐标、最大误差和非有限数。精度失败不能进入计时。数据保护区和只读输入复查不能代替专门的内存检查。
 - [回放](replay.py)无需 NPU。它重新生成代码与输入，核对源码、生成产物摘要、采集 CSV、全量验证记录、计时顺序和样本摘要，重算筛选与留出决策。不会执行目录中的 Python。它无法鉴别伪造的原始记录。不同平台数学库若导致参考摘要不一致，应在原环境复核。
 - 可用 `python -m ascend950_agent.offline profile <profile-v0目录> <另一版本目录> --cannbot` 在本地交叉核对任务名和时长。日志、采集和构建元数据可能包含本机路径及版本信息，请保留在 runs 目录。
 

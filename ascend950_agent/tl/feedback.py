@@ -3,11 +3,11 @@
 from ..evaluator import require
 from ..judge import read_case
 from .debug import diagnose
-from .plan import expand, signature
+from .plan import MIXED, expand, signature
 from .policy import queue, screen
 
 PROTOCOL = "tl950-v2"
-KINDS = {"softmax", "matmul_relu"}
+KINDS = {"softmax"} | MIXED
 EXPLORATION = "explore/settings.json"
 
 

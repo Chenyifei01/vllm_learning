@@ -150,6 +150,11 @@ class _Graph:
         _check(not kwargs, f"{name} 不支持关键字参数")
         if name == "float" and method and not args:
             return src if src["dtype"] == "fp32" else self.emit("cast", [src], src["shape"], "fp32")
+        if name == "transpose" and method:
+            dims = tuple(_number(arg) for arg in args)
+            _check(len(src["shape"]) == 2 and all(type(d) is int for d in dims)
+                   and dims in ((0, 1), (-2, -1)), "仅支持二维张量的 transpose(0, 1) 或 transpose(-2, -1)")
+            return self.emit(name, [src], src["shape"][::-1], src["dtype"], axes=[0, 1])
         if name == "pow" and len(args) == 1 and _number(args[0]) == 2:
             self.library("torch")
             name, args = "square", []
@@ -184,6 +189,12 @@ class _Graph:
             return self.constant(expr)
         raise ValueError(f"未支持的表达式 {type(expr).__name__}，第 {expr.lineno} 行")
 
+    def storage(self, node):
+        # Transpose creates a view, so different graph nodes can still alias.
+        while node["op"] == "transpose":
+            node = self.nodes[node["args"][0]]
+        return node["id"]
+
     def finish(self, body):
         _check(isinstance(body[-1], ast.Return), "函数必须以 return 结束")
         for i, stmt in enumerate(body[:-1]):
@@ -197,7 +208,7 @@ class _Graph:
         _check(ret is not None, "不能返回空值")
         outputs = [self.expr(expr) for expr in (ret.elts if isinstance(ret, ast.Tuple) else [ret])]
         _check(outputs and all(n["op"] not in {"const", "input"} for n in outputs)
-               and len({n["id"] for n in outputs}) == len(outputs), "需要互不别名的计算结果")
+               and len({self.storage(n) for n in outputs}) == len(outputs), "需要互不别名的计算结果")
         live = {n["id"] for n in outputs}
         for key, node in reversed(self.nodes.items()):
             if key in live:

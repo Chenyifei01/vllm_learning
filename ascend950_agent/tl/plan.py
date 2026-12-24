@@ -6,9 +6,17 @@ from pathlib import Path
 from ..evaluator import require
 from ..judge import read_case
 from ..offline.agent import prepare, sha
-from . import cv, cv_contract, point, rms, softmax, softmax_contract
+from . import attention, attention_contract, cv, cv_contract, point, rms, softmax, softmax_contract
 
 ATOL, RTOL = 2e-6, 1e-5
+ATTENTION_ATOL, ATTENTION_RTOL = 5e-4, 2e-3
+MIXED = {"matmul_relu", "attention"}
+
+
+def tolerances(design):
+    if design["kind"] == "attention":
+        return ATTENTION_ATOL, ATTENTION_RTOL
+    return (0, 0) if design["kind"] == "matmul_relu" else (ATOL, RTOL)
 
 
 def signature(value):
@@ -17,7 +25,7 @@ def signature(value):
 
 def _seal(kind, variants):
     prefix = {"rmsnorm": "tl_rms_v", "softmax": "tl_softmax_v", "pointwise": "tl_fused_v",
-              "matmul_relu": "tl_cv_v"}[kind]
+              "matmul_relu": "tl_cv_v", "attention": "tl_attention_v"}[kind]
     for v in variants:
         v["symbol"] = prefix + str(v["id"])
         v["sha256"] = sha(v["source"].encode())
@@ -26,7 +34,8 @@ def _seal(kind, variants):
 
 def make(source, spec):
     plan = prepare(source, spec)
-    design = rms.design(plan, include_simd=True) or softmax.design(plan) or cv.design(plan) or point.design(plan)
+    design = (rms.design(plan, include_simd=True) or softmax.design(plan) or cv.design(plan)
+              or attention.design(plan) or point.design(plan))
     design.update(query=plan["query"], scenario=plan["scenario_id"], golden=plan["source_sha256"],
                   tensors=plan["graph"]["tensors"], target=plan["spec"]["target"])
     _seal(design["kind"], design["variants"])
@@ -37,6 +46,8 @@ def expand(design, profile, winner=None):
     """Preserve initial IDs. Rebuild the new sources from the same CSV on replay."""
     if design["kind"] == "matmul_relu":
         extra = cv.refine(design, profile, winner)
+    elif design["kind"] == "attention":
+        extra = attention.refine(design, profile, winner)
     elif design["kind"] == "softmax":
         extra = (softmax.refine(design, profile) if winner is None
                  else softmax.follow_up(design, profile, winner))
@@ -72,8 +83,14 @@ def write(root, design):
              "数据缓冲预算不包含编译器临时空间。只有完成设备验证的版本可参与计时。", "",
              "|版本|模式|逻辑块|每块每次处理量|流水级数|数据缓冲 B|", "|---|---|---:|---:|---:|---:|"]
     unit = "元素" if design["kind"] == "pointwise" else "行"
-    mixed = design["kind"] == "matmul_relu"
-    if mixed:
+    mixed = design["kind"] in MIXED
+    if design["kind"] == "attention":
+        lines[2] = (f"FP16 Q/K/V → FP32 · M={design['m']} N={design['n']} D=128 · "
+                    f"{design['target']['soc']} · {design['target']['aic']} AIC / {design['target']['aiv']} AIV")
+        lines[4:6] = ["每组处理 128 行查询，两个 AIV 各维护 64 行的最大值、分母与输出。逐块读入 K 和 V。",
+                      "QK 和 PV 两次从 L0C 直送 UB，未归一化的权重从 UB 直送 L1。表内为每个 AIV 的 UB 数据预算。",
+                      "流水级数为编译请求。运行时核对 PTO、MIX 采集、精度与独立计时。"]
+    elif mixed:
         lines[2] = (f"FP16 × FP16 → FP32 · M={design['m']} K={design['k']} N={design['n']} · "
                     f"{design['target']['soc']} · {design['target']['aic']} AIC / {design['target']['aiv']} AIV")
         lines[4:6] = ["左输入经 UB 做 ReLU 后送至 L1。" if design["pre_relu"] else "输入直接读入 L1。",
@@ -92,7 +109,7 @@ def write(root, design):
 def dataset(design, seed):
     import numpy as np
     oracle = {"rmsnorm": rms.oracle, "pointwise": point.oracle, "softmax": softmax_contract.oracle,
-              "matmul_relu": cv_contract.oracle}[design["kind"]]
+              "matmul_relu": cv_contract.oracle, "attention": attention_contract.oracle}[design["kind"]]
     inputs, expected = oracle(design, seed)
     require([x.size for x in inputs] == design["inputs"] and expected.size == design["size"]
             and np.isfinite(expected).all(), "Golden 输出或输入长度错误")
