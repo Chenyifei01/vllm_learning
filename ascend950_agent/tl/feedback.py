@@ -1,4 +1,4 @@
-"""Keep adaptive Softmax exploration separate from the independent confirmation."""
+"""Keep adaptive exploration separate from the independent confirmation."""
 
 from ..evaluator import require
 from ..judge import read_case
@@ -7,6 +7,7 @@ from .plan import expand, signature
 from .policy import queue, screen
 
 PROTOCOL = "tl950-v2"
+KINDS = {"softmax", "matmul_relu"}
 EXPLORATION = "explore/settings.json"
 
 

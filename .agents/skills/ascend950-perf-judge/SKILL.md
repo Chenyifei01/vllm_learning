@@ -12,6 +12,7 @@ description: 从 Python Golden 设计 Ascend 950PR、950DT 算子。支持 TileL
 - 用户要求 TileLang 时优先走 [TileLang 开发与调优](../../../ascend950_agent/tl/README.md)。用 `python -B -m ascend950_agent.tl plan <Golden.py> --spec <规格.json> --out <新目录>` 检查算子契约和候选。未匹配的图明确说明缺口，保留用户要求的编程语言、精度和签名。
 - 已授权且空闲的 950 上先用 `tl doctor` 核实环境，再用 `tl run` 完成生成、编译、对照、采集、搜索和独立交付验证。性能任务优先指定两个不同种子，依次执行，记录实际后端及频率策略。遇到错误用 `tl debug` 对首个失败日志分类。只隔离有证据的可恢复错误，不能以降低精度标准通过验收。
 - 二维连续 FP32 末轴 Softmax 可用[非对齐示例](../../../ascend950_agent/examples/offline/softmax.py)。同时核对逐点误差、概率区间和最大行和偏差。按 `refinement.json`、`explore/result.json`、`feedback.json` 追踪两次选型及新增对照。计数异常须保留首次记录。探索只决定采集对象，最终结论以独立确认和跨种子回放为准。
+- 950 上有 Cube 与 Vector 交接时检查[片上直通](../../../ascend950_agent/tl/CV.md)。分别判断 L0C → UB 和 UB → L1 的可用性，核对双 AIV 分区、布局转换、容量、同步和精度。用 `tl routes` 清点源码端点，MIX 实板运行再核对生成代码、分块及各流水。不要从单个流水占比或 GM 流量倒推直通。用 `tl bridge` 比较一条路径改经 GM 时的影响，区分该对照和整个调优过程的降幅。
 - 使用 `tl replay` 复核每轮，`tl compare` 对照多个种子。只有验收记录齐全时才交付 solution.py 和 test_solution.py。分别报告独立计时、配对降幅、保留版本和按配对中位数领先的版本。跨轮冲突必须指出。区分 NPU 图回放、ACL 事件和框架端到端口径。
 - 对支持生成的同形 FP32 逐元素图，按[逐元素实板说明](../../../ascend950_agent/offline/README.md#逐元素实板实验和回放)在已授权且空闲的健康设备运行 `offline.board`。完成后用同一 Golden 和规格加 `--replay` 核对。检查时间顺序漂移，复测时使用新目录并保留前次结论。单次采集只用于诊断。
 

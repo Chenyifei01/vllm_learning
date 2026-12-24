@@ -26,8 +26,10 @@ def _check(spec):
     require(isinstance(spec.get("operator"), str) and
             re.fullmatch(r"[\w.-]{1,100}", spec["operator"]), "需要明确的算子名")
     target = spec["target"]
-    require(isinstance(target, dict) and set(target) <= {"soc", "aiv", "ub_budget_bytes"}
+    require(isinstance(target, dict) and set(target) <= {"soc", "aic", "aiv", "ub_budget_bytes"}
             and target.get("soc") in {"Ascend950DT", "Ascend950PR"}, "需明确目标 SKU 和可用预算")
+    if "aic" in target:
+        require(type(target["aic"]) is int and 0 < target["aic"] <= 2**31, "aic 需要正整数")
     require(isinstance(spec["inputs"], dict), "inputs 应为张量名到规格的映射")
     for t in spec["inputs"].values():
         require(isinstance(t, dict) and set(t) == {"shape", "dtype"}, "只支持 shape 和 dtype 描述的连续 ND 输入")

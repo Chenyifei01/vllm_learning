@@ -11,13 +11,13 @@ WARMUP = 3
 
 def direction(a, b):
     changes = []
-    if (a["tile"], a["blocks"]) != (b["tile"], b["blocks"]):
+    if (a["tile"], a["blocks"], a.get("width")) != (b["tile"], b["blocks"], b.get("width")):
         changes.append("tiling")
-        if a["tile"] != b["tile"] and a["blocks"] != b["blocks"]:
+        if sum(a.get(k) != b.get(k) for k in ("tile", "blocks", "width")) > 1:
             return "control"
     if a["stages"] != b["stages"]:
         changes.append("pipeline")
-    if (a["mode"], a["threads"], a.get("normalize")) != (b["mode"], b["threads"], b.get("normalize")):
+    if any(a.get(k) != b.get(k) for k in ("mode", "threads", "normalize", "reuse")):
         changes.append("algorithm")
     return changes[0] if len(changes) == 1 else "control"
 
@@ -82,6 +82,12 @@ def confirmation(design, settings, meta, checks, read):
         tensors = [dict(t) for t in design["tensors"]]
         if design["kind"] == "rmsnorm":
             tensors[1]["passes"] = v["blocks"]
+        if design["kind"] == "matmul_relu":
+            ctx.update(atol=0, rtol=0)
+            tiles = (design["m"] // v["tile"]) * (design["n"] // v["width"])
+            for t, side, count in zip(tensors, ("left", "right"),
+                                      (design["m"] // v["tile"], design["n"] // v["width"])):
+                t["passes"] = (v["blocks"] if v["reuse"] == side else tiles) // count
         frozen = dict(id=f"tilelang-{design['scenario'][:12]}-v{base}-r{j}", origin="board",
                       context=ctx, tensors=tensors)
         key = context_id(frozen)

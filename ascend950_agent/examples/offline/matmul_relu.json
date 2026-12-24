@@ -1,0 +1,19 @@
+{
+  "operator": "MatMulReLU",
+  "inputs": {
+    "x": {
+      "shape": [1792, 128],
+      "dtype": "fp16"
+    },
+    "w": {
+      "shape": [128, 512],
+      "dtype": "fp16"
+    }
+  },
+  "target": {
+    "soc": "Ascend950DT",
+    "aic": 28,
+    "aiv": 56,
+    "ub_budget_bytes": 196608
+  }
+}

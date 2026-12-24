@@ -12,6 +12,7 @@ from .debug import diagnose
 from .export import deliver, smoke_passed, verify_export
 from .plan import load, save, write
 from .replay import replay
+from .routes import inspect_routes
 
 
 def describe(root, result):
@@ -51,6 +52,15 @@ def main():
     cmd.add_argument("--batches", type=int, default=40)
     cmd.add_argument("--rounds", type=int, default=2)
     sub.add_parser("doctor")
+    sub.add_parser("routes", help="静态分析 TileLang 搬运端点，不执行输入代码").add_argument("source", type=Path)
+    bridge = sub.add_parser("bridge", help="分别测量 C→V 和 V→C 的直通与 GM 中转差异")
+    bridge.add_argument("root", type=Path, help="已通过验收的 MIX 实验目录")
+    choice = bridge.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--out", type=Path, help="新建对照实验目录")
+    choice.add_argument("--replay", type=Path, help="离线复算已有对照")
+    check = sub.add_parser("bridge-compare", help="复核多次直通对照的稳定性")
+    check.add_argument("--pair", nargs=2, type=Path, action="append", required=True,
+                       metavar=("RUN", "BRIDGE"), help="原实验目录和对应的直通对照目录，可重复")
     sub.add_parser("replay").add_argument("root", type=Path)
     sub.add_parser("compare").add_argument("roots", type=Path, nargs="+")
     debug = sub.add_parser("debug")
@@ -59,7 +69,17 @@ def main():
     args = p.parse_args()
     fresh = args.mode == "run" and not args.out.exists()
     try:
-        if args.mode == "compare":
+        if args.mode == "bridge-compare":
+            from .bridge import compare as compare_bridges
+            print(json.dumps(compare_bridges(args.pair), ensure_ascii=False, indent=2))
+        elif args.mode == "bridge":
+            from .bridge import experiment
+            data = experiment(args.root, args.out or args.replay, offline=args.replay is not None, isolated=True)
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+        elif args.mode == "routes":
+            audit = inspect_routes(args.source.read_text(encoding="utf-8-sig"))
+            print(json.dumps(dict(audit, scope="source_only"), ensure_ascii=False, indent=2))
+        elif args.mode == "compare":
             print(json.dumps(compare(args.roots), ensure_ascii=False, indent=2))
         elif args.mode == "debug":
             with args.log.open("rb") as f:
@@ -100,7 +120,7 @@ def main():
             if not (args.root / "timing-digests.json").exists():
                 print("历史实验缺少逐批摘要，仅复算统计量与判定。")
             describe(args.root, result)
-    except (OSError, ImportError, ValueError, TypeError, KeyError, IndexError, AttributeError,
+    except (OSError, ImportError, SyntaxError, ValueError, TypeError, KeyError, IndexError, AttributeError,
             RuntimeError, OverflowError, subprocess.SubprocessError) as exc:
         if fresh and args.out.is_dir() and not (args.out / "failure.json").exists():
             save(args.out / "failure.json", diagnose("run", str(exc)))

@@ -10,6 +10,7 @@ from .debug import diagnose
 from .pipeline import diagnostic
 from .plan import ATOL, RTOL, dataset, load, signature
 from .policy import confirmation
+from .pto_routes import verify_lowered
 from .softmax_contract import validate_row_check
 
 
@@ -20,7 +21,7 @@ def replay(root):
     design = load(root / "golden.txt", root / "spec.json")
     cfg, settings = read("config"), read("settings")
     require(cfg.get("protocol", "pilot") in ("pilot", "tl950-v1", feedback.PROTOCOL), "未知实验版本")
-    require((cfg.get("protocol") == feedback.PROTOCOL) == (design["kind"] == "softmax"), "实验版本与算子不符")
+    require((cfg.get("protocol") == feedback.PROTOCOL) == (design["kind"] in feedback.KINDS), "实验版本与算子不符")
     require(read("plan") == design and signature(design) == cfg["plan"], "Golden、规格或设计不一致")
     require(type(cfg["seed"]) is int and 0 <= cfg["seed"] < 2**32 and
             type(cfg["batches"]) is int and 20 <= cfg["batches"] <= 128 and
@@ -32,6 +33,11 @@ def replay(root):
     require(settings == expected_settings, "实验顺序与基线采集不符")
     checks = read("checks")
     meta, entries = checks["meta"], checks["entries"]
+    mixed = design["kind"] == "matmul_relu"
+    if mixed:
+        require(meta.get("aic") == design["target"]["aic"] and meta["backend"] == "pto",
+                "MIX 的 AIC 核数或后端不匹配")
+    atol, rtol = (0, 0) if mixed else (ATOL, RTOL)
     if pilot_checks is not None:
         require(meta == pilot_checks["meta"] and all(entries.get(k) == c for k, c in pilot_checks["entries"].items()),
                 "探索与确认阶段的设备、构建或精度不同")
@@ -45,7 +51,7 @@ def replay(root):
     for seed in (cfg["seed"], (cfg["seed"] + 1) % 2**32):
         inputs, expected, identity = dataset(design, seed)
         identities.append(identity)
-        limits.append(ATOL + RTOL * max(abs(float(expected.min())), abs(float(expected.max()))))
+        limits.append(atol + rtol * max(abs(float(expected.min())), abs(float(expected.max()))))
         del inputs, expected
 
     def verify(check, index):
@@ -53,7 +59,7 @@ def replay(root):
         if design["kind"] == "softmax":
             validate_row_check(check.get("row_check"), design["rows"])
         require(check["dataset"] == identities[index] and check["checked"] == design["size"]
-                and check["atol"] == ATOL and check["rtol"] == RTOL and check["guards"] is True
+                and check["atol"] == atol and check["rtol"] == rtol and check["guards"] is True
                 and check["passed"] is True and check["mismatches"] == check["nonfinite"] == 0
                 and check["first"] is None and math.isfinite(error) and 0 <= error <= limits[index]
                 and re.fullmatch("[0-9a-f]{64}", check["output"]), "精度、输入或保护区记录异常")
@@ -70,6 +76,11 @@ def replay(root):
             continue
         require(entry == read(f"check-v{i}"), "候选验证日志不匹配")
         artifact = entry["artifact"]
+        if mixed:
+            raw = (root / f"lowered-v{i}.txt").read_bytes()
+            require(sha(raw) == artifact["lowered"] and
+                    verify_lowered(raw.decode(), variant["symbol"], design["pre_relu"]) == artifact["routes"],
+                    "MIX 生成代码或直通路径与实测构建不符")
         require(artifact["source"] == variant["sha256"] and
                 re.fullmatch("[0-9a-f]{64}", artifact["lowered"]) and
                 entry["build"] == signature([meta, artifact]) + f"/v{i}", "构建摘要不符")
@@ -113,5 +124,7 @@ def replay(root):
         entry = entries[str(i)]
         require(launch == dict(meta=meta, entry=dict(entry, checks=entry["checks"][:1])),
                 "采集构建、输入或精度与计时环境不一致")
-        require(diagnostic(design, root, i) == read(f"profile-v{i}/diagnosis"), "采集 CSV 或诊断已变化")
+        sample = diagnostic(design, root, i)
+        require(sample == read(f"profile-v{i}/diagnosis") and not (mixed and sample["issue"]),
+                "采集 CSV 或诊断已变化或 MIX 信号异常")
     return design, result

@@ -15,6 +15,7 @@ from . import feedback
 from .debug import diagnose, mismatch
 from .plan import ATOL, RTOL, dataset, load, save, signature
 from .policy import REPEATS, WARMUP, confirmation
+from .pto_routes import verify_lowered
 from .softmax_contract import properties
 
 GUARD = 64
@@ -32,7 +33,8 @@ def environment():
     props = torch.npu.get_device_properties(0)
     require(re.fullmatch(r"Ascend950(?:DT|PR)(?:_\w+)?", props.name), "设备不是 Ascend 950")
     require(hasattr(T, "SimtVF") and hasattr(T, "SimdVF"), "缺少 TileLang Ascend 向量 API")
-    return dict(runtime_soc=props.name, aiv=int(props.vector_core_num), torch=str(torch.__version__),
+    return dict(runtime_soc=props.name, aiv=int(props.vector_core_num), aic=int(props.cube_core_num),
+                torch=str(torch.__version__),
                 torch_npu=str(torch_npu.__version__), tilelang=str(tilelang.__version__),
                 backend=os.environ["TILELANG_DEFAULT_TARGET"])
 
@@ -60,6 +62,7 @@ class Buffers:
     def __init__(self, torch, design, seeds):
         self.torch = torch
         self.softmax = design["kind"] == "softmax"
+        self.exact = design["kind"] == "matmul_relu"
         self.shape = design["tensors"][-1]["shape"]
         self.data = [dataset(design, seed) for seed in seeds]
         self.inputs = [torch.from_numpy(x).npu() for x in self.data[0][0]]
@@ -82,7 +85,7 @@ class Buffers:
         for x, base in zip(self.inputs, inputs):
             require(np.array_equal(x.cpu().numpy(), base), "输入保护区或只读输入被改写")
         x = data[GUARD:-GUARD]
-        result = mismatch(x, expected, ATOL, RTOL, self.shape)
+        result = mismatch(x, expected, 0 if self.exact else ATOL, 0 if self.exact else RTOL, self.shape)
         if self.softmax:
             result["row_check"] = properties(x, self.shape)
             result["passed"] = result["passed"] and result["row_check"]["passed"]
@@ -131,6 +134,11 @@ def execute(root, settings, design, profile, *, explore=False):
             hardware["runtime_soc"].split("_")[0] == design["target"]["soc"] and
             hardware["aiv"] == design["target"]["aiv"], "设备或可用核数和设计不符")
     meta = dict(hardware, arch=settings["arch"])
+    if design["kind"] == "matmul_relu":
+        require(hardware["backend"] == "pto" and hardware["aic"] == design["target"]["aic"]
+                and hardware["aiv"] == 2 * hardware["aic"], "MIX 需要匹配的 PTO 环境及 1:2 的 AIC/AIV 配置")
+    else:
+        meta.pop("aic", None)
     seeds = [settings["seed"]]
     if profile is None:
         seeds.append((seeds[0] + 1) % 2**32)
@@ -152,6 +160,12 @@ def execute(root, settings, design, profile, *, explore=False):
                 (root / f"compile-v{i}.log").write_text(trace, encoding="utf-8")
                 checks[str(i)] = dict(status="compile_error", diagnosis=failure)
                 continue
+            if design["kind"] == "matmul_relu":
+                lowered = kernel.get_kernel_source()
+                info["routes"] = verify_lowered(lowered, v["symbol"], design["pre_relu"])
+                if profile is None and not explore:
+                    with (root / f"lowered-v{i}.txt").open("xb") as f:
+                        f.write(lowered.encode())
             report = dict(artifact=info, build=signature([meta, info]) + f"/v{i}", checks=[])
             checks[str(i)] = report
             for j in range(len(seeds)):
@@ -214,7 +228,7 @@ if __name__ == "__main__":
         config = read_case(folder / sys.argv[2])
         plan = load(folder / "golden.txt", folder / "spec.json")
         pilot = sys.argv[2] == feedback.EXPLORATION
-        if plan["kind"] == "softmax" and sys.argv[2] != "config.json":
+        if plan["kind"] in feedback.KINDS and sys.argv[2] != "config.json":
             from .pipeline import diagnostic
             plan, settings, _, _ = feedback.reconstruct(folder, plan, read_case(folder / "config.json"),
                                                        diagnostic, exploratory=pilot)

@@ -6,7 +6,7 @@ from pathlib import Path
 from ..evaluator import require
 from ..judge import read_case
 from ..offline.agent import prepare, sha
-from . import point, rms, softmax, softmax_contract
+from . import cv, cv_contract, point, rms, softmax, softmax_contract
 
 ATOL, RTOL = 2e-6, 1e-5
 
@@ -16,7 +16,8 @@ def signature(value):
 
 
 def _seal(kind, variants):
-    prefix = {"rmsnorm": "tl_rms_v", "softmax": "tl_softmax_v", "pointwise": "tl_fused_v"}[kind]
+    prefix = {"rmsnorm": "tl_rms_v", "softmax": "tl_softmax_v", "pointwise": "tl_fused_v",
+              "matmul_relu": "tl_cv_v"}[kind]
     for v in variants:
         v["symbol"] = prefix + str(v["id"])
         v["sha256"] = sha(v["source"].encode())
@@ -25,7 +26,7 @@ def _seal(kind, variants):
 
 def make(source, spec):
     plan = prepare(source, spec)
-    design = rms.design(plan, include_simd=True) or softmax.design(plan) or point.design(plan)
+    design = rms.design(plan, include_simd=True) or softmax.design(plan) or cv.design(plan) or point.design(plan)
     design.update(query=plan["query"], scenario=plan["scenario_id"], golden=plan["source_sha256"],
                   tensors=plan["graph"]["tensors"], target=plan["spec"]["target"])
     _seal(design["kind"], design["variants"])
@@ -34,11 +35,14 @@ def make(source, spec):
 
 def expand(design, profile, winner=None):
     """Preserve initial IDs. Rebuild the new sources from the same CSV on replay."""
-    if design["kind"] != "softmax":
+    if design["kind"] == "matmul_relu":
+        extra = cv.refine(design, profile, winner)
+    elif design["kind"] == "softmax":
+        extra = (softmax.refine(design, profile) if winner is None
+                 else softmax.follow_up(design, profile, winner))
+    else:
         return design, None
-    extra = (softmax.refine(design, profile) if winner is None
-             else softmax.follow_up(design, profile, winner))
-    _seal("softmax", extra)
+    _seal(design["kind"], extra)
     hint = profile.get("experiment") or {}
     expanded = dict(design, variants=design["variants"] + extra)
     evidence = dict(baseline=signature(design), profile=signature(profile), plan=signature(expanded),
@@ -68,17 +72,27 @@ def write(root, design):
              "数据缓冲预算不包含编译器临时空间。只有完成设备验证的版本可参与计时。", "",
              "|版本|模式|逻辑块|每块每次处理量|流水级数|数据缓冲 B|", "|---|---|---:|---:|---:|---:|"]
     unit = "元素" if design["kind"] == "pointwise" else "行"
+    mixed = design["kind"] == "matmul_relu"
+    if mixed:
+        lines[2] = (f"FP16 × FP16 → FP32 · M={design['m']} K={design['k']} N={design['n']} · "
+                    f"{design['target']['soc']} · {design['target']['aic']} AIC / {design['target']['aiv']} AIV")
+        lines[4:6] = ["左输入经 UB 做 ReLU 后送至 L1。" if design["pre_relu"] else "输入直接读入 L1。",
+                      "L0C 经 FixPipe 分两路送至 UB，两个 AIV 各处理半块并写回。表内预算按每个 AIV 的 UB 计算。",
+                      "源码仅表示设计意图。运行时另查 PTO 生成代码与 MIX 采集。"]
+        unit = ""
     for v in design["variants"]:
         filename = f"v{v['id']}.py"
         (root / filename).write_bytes(v["source"].encode())
-        lines.append(f"|[{filename}]({filename})|{v['mode']}|{v['blocks']}|{v['tile']} {unit}|"
+        span = f"{v['tile']} × {v['width']}" if mixed else f"{v['tile']} {unit}"
+        lines.append(f"|[{filename}]({filename})|{v['mode']}|{v['blocks']}|{span}|"
                      f"{v['stages']}|{v['ub_bytes']}|")
     (root / "design.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def dataset(design, seed):
     import numpy as np
-    oracle = {"rmsnorm": rms.oracle, "pointwise": point.oracle, "softmax": softmax_contract.oracle}[design["kind"]]
+    oracle = {"rmsnorm": rms.oracle, "pointwise": point.oracle, "softmax": softmax_contract.oracle,
+              "matmul_relu": cv_contract.oracle}[design["kind"]]
     inputs, expected = oracle(design, seed)
     require([x.size for x in inputs] == design["inputs"] and expected.size == design["size"]
             and np.isfinite(expected).all(), "Golden 输出或输入长度错误")

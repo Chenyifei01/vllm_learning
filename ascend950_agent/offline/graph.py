@@ -8,7 +8,7 @@ from itertools import zip_longest
 _DTYPES = {"fp16", "bf16", "fp32"}
 _LIBS = {"torch": "torch", "np": "numpy", "numpy": "numpy"}
 _BINARY = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div", ast.MatMult: "matmul"}
-_UNARY = {"exp", "sinh", "sqrt", "rsqrt", "square", "neg"}
+_UNARY = {"exp", "sinh", "sqrt", "rsqrt", "square", "neg", "relu"}
 _REDUCE = {"sum", "mean", "amax"}
 
 
@@ -154,7 +154,7 @@ class _Graph:
             self.library("torch")
             name, args = "square", []
         if name in _UNARY and not args:
-            if name in {"rsqrt", "neg"}:
+            if name in {"rsqrt", "neg", "relu"}:
                 self.library("torch")
             return self.emit(name, [src], src["shape"], src["dtype"])
         if self.dialect == "numpy":

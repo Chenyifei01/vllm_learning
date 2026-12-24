@@ -10,6 +10,11 @@ from .softmax_contract import ROW_ATOL
 def _wrapper(design, index, backend):
     v = design["variants"][index]
     shapes = [tuple(t["shape"]) for t in design["tensors"] if t["io"] == "read"]
+    bits, allocation = 32, "torch.empty_like(inputs[0])"
+    if design["kind"] == "matmul_relu":
+        bits = 16
+        output = (design["m"], design["n"])
+        allocation = f"torch.empty({output!r}, dtype=torch.float32, device=inputs[0].device)"
     return v["source"] + f'''
 import os
 from functools import lru_cache
@@ -29,16 +34,16 @@ def _compiled():
 
 @torch.no_grad()
 def run(*inputs):
-    """Forward only. One visible Ascend 950, contiguous FP32 inputs."""
+    """Forward only. One visible Ascend 950, contiguous FP{bits} inputs."""
     if len(inputs) != len(SHAPES):
         raise ValueError("Unexpected input count")
     for x, shape in zip(inputs, SHAPES):
-        if (tuple(x.shape) != shape or x.dtype != torch.float32 or not x.is_contiguous()
+        if (tuple(x.shape) != shape or x.dtype != torch.float{bits} or not x.is_contiguous()
                 or x.device.type != "npu" or x.device.index != 0):
-            raise ValueError("Expected contiguous FP32 input on npu:0 with the verified shape")
+            raise ValueError("Expected contiguous FP{bits} input on npu:0 with the verified shape")
     if torch.npu.device_count() != 1 or not torch.npu.get_device_name(0).startswith({design["target"]["soc"]!r}):
         raise ValueError("Different deployment device")
-    out = torch.empty_like(inputs[0])
+    out = {allocation}
     _compiled()(*(x.view(-1) for x in inputs), out.view(-1))
     return out
 '''
@@ -47,6 +52,42 @@ def run(*inputs):
 def _test(design):
     lines = ["import torch", "import torch_npu", "from solution import SHAPES, run", "",
              "torch.npu.set_device(0)", "torch.manual_seed(2027)"]
+    if design["kind"] == "matmul_relu":
+        left = "torch.relu(x.double())" if design.get("pre_relu", False) else "x.double()"
+        return "\n".join(lines) + f'''
+
+
+def check(x, w, exact):
+    actual = run(x.npu(), w.npu()).cpu()
+    if actual.dtype != torch.float32 or actual.shape != (x.shape[0], w.shape[1]):
+        raise AssertionError("Expected an [M, N] FP32 matrix")
+    if not (torch.isfinite(actual) & (actual >= 0)).all():
+        raise AssertionError("ReLU output must be finite and nonnegative")
+    a, b = {left}, w.double()
+    expected = torch.relu(a @ b)
+    if exact:
+        torch.testing.assert_close(actual.double(), expected, atol=0, rtol=0)
+    else:
+        # FP16 products are exact in FP32. ReLU cannot amplify the dot product error.
+        ku = x.shape[1] * 2.0**-24
+        limit = (ku / (1 - ku)) * (a.abs() @ b.abs())
+        excess = (actual.double() - expected).abs() - limit
+        if (excess > 0).any():
+            raise AssertionError(f"FP32 accumulation bound exceeded by {{excess.max().item():.6g}}")
+    return actual.shape
+
+
+# Every FP32 partial sum is exact on this binary grid, including cancellation.
+x, w = [(torch.randint(-64, 65, shape) / 128).half() for shape in SHAPES]
+x[0] = 0
+x[1], x[2] = 0.5, -0.5
+x[3, ::2], x[3, 1::2] = 0.5, -0.5
+w[:, :4] = x[:4].T
+check(x, w, exact=True)
+x, w = [torch.empty(shape, dtype=torch.float32).uniform_(-0.5, 0.5).half() for shape in SHAPES]
+shape = check(x, w, exact=False)
+print("PASS", tuple(shape))
+'''
     random_inputs = "xs = [torch.rand(shape, dtype=torch.float32) * 0.75 for shape in SHAPES]"
     if design["kind"] == "softmax":
         lines += [
@@ -122,7 +163,8 @@ def report(design, result, root):
         reduction = median(1 - a / b for a, b in original["pairs_us"])
         lines += ["", f"按每对起始版本 v0 的耗时为分母，本轮保留版本的降幅中位数为 {reduction:.2%}。"]
     sampled = {0, i}
-    if design["kind"] == "softmax" and (root / "feedback.json").exists():
+    mixed = design["kind"] == "matmul_relu"
+    if (mixed or design["kind"] == "softmax") and (root / "feedback.json").exists():
         lines += ["", "## 从采集到候选", "",
                   "探索样本只用于确定下一次采集的对象。最终筛选与独立确认重新计时。", "",
                   "|采集对象|诊断指标|读数|新增版本|", "|---|---|---:|---|"]
@@ -132,6 +174,26 @@ def report(design, result, root):
             sampled.add(k)
             labels = "、".join(f"v{v['id']}" for v in data["added"]) or "无"
             lines.append(f"|v{k}|{data['basis'] or '无可用信号'}|{data['value'] or '—'}|{labels}|")
+    if mixed:
+        records = read_case(root / "checks.json")["entries"]
+        calls = records[str(i)]["artifact"]["routes"]
+        lines += ["", "## Cube 与 Vector 片上数据通路", "",
+                  f"M={design['m']}，K={design['k']}，N={design['n']}。FP16 输入，FP32 累加和输出。",
+                  f"生成的 PTO 代码含 {calls['mte_l0c_ub']} 处 L0C → UB、{calls['mte_ub_l1']} 处 UB → L1、"
+                  f"{calls['mte_l0c_gm']} 处 L0C → GM。按 M 切分，每个 AIV 处理半块。",
+                  "上述数字是静态调用点数。下表为每次完整运算的计划字节量，按双 AIV 合计。"
+                  "所有候选均使用片上直通，配对降幅包含分块、流水或复用的影响。", "",
+                  "|版本|分块|逻辑块|级数|L1 常驻|GM→L1 B|UB→L1 B|L0C→UB B|验证|",
+                  "|---|---|---:|---:|---|---:|---:|---:|---|"]
+        for item in design["variants"]:
+            k = item["id"]
+            side = {"none": "无", "left": "左", "right": "右"}[item["reuse"]]
+            lines.append(f"|[v{k}](v{k}.py)|{item['tile']}×{item['width']}|{item['blocks']}|"
+                         f"{item['stages']}|{side}|{item['gm_to_l1_bytes']}|{item['ub_to_l1_bytes']}|"
+                         f"{item['l0c_to_ub_bytes']}|{records[str(k)]['status']}|")
+        lines += ["", "筛选时使用可精确累加的二进制小数，要求与 FP64 参考逐点相等。"
+                  "独立交付测试额外检查随机 FP16 输入，误差限按 FP32 累加长度和绝对乘积和计算。"]
+    elif design["kind"] == "softmax" and (root / "feedback.json").exists():
         lines += ["", "|版本|模式|逻辑块|流水级数|归一化|校验结果|", "|---|---|---:|---:|---|---|"]
         checks = read_case(root / "checks.json")["entries"]
         for item in design["variants"]:
@@ -151,6 +213,12 @@ def report(design, result, root):
             lines.append("- 首次计数异常，已保留原始记录。此处使用一次独立补采。")
         if d["issue"]:
             lines.append("- " + d["issue"])
+        elif mixed:
+            m = d["metrics"]
+            lines.append(f"- v{k} 的 GM → L1 和 L0C → GM 计数为 {m['gm_to_l1_kb']:.2f} KB 和 "
+                         f"{m['l0c_to_gm_kb']:.2f} KB。AIC 的 Cube、FixPipe 和 AIV 的 Vector 平均耗时"
+                         f"依次为 {m['aic_cube_mean_us']:.4f}、{m['aic_fixpipe_mean_us']:.4f}、"
+                         f"{m['aiv_vec_mean_us']:.4f} μs，流水可重叠。")
         elif design["kind"] == "softmax":
             m = d["metrics"]
             if all(field in m for field in ("aiv_vec_mean_us", "aiv_mte2_mean_us", "gm_to_ub_kb")):

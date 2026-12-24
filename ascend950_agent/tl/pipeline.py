@@ -15,6 +15,7 @@ from ..offline.agent import sha
 from ..offline.profiling import observe
 from . import feedback
 from .debug import diagnose
+from .mix_profile import observe_mix
 from .plan import expand, load, save, signature, write
 
 METRICS = "PipeUtilization,Memory,L2Cache"
@@ -61,8 +62,15 @@ def launch(root, label, args):
 
 
 def _diagnostic(design, folder, i):
-    profile = observe(folder)
     v = design["variants"][i]
+    if design["kind"] == "matmul_relu":
+        profile = observe_mix(folder, v["blocks"], v["gm_to_l1_bytes"])
+        basic = profile["basic"]
+        require(basic.get("op_name") == v["symbol"] + "_kernel" and basic.get("op_type", "").lower() == "mix"
+                and basic.get("block_dim") == str(v["blocks"])
+                and basic.get("mix_block_dim") == str(2 * v["blocks"]), "MIX 采集与内核或分块不符")
+        return dict(profile, csv={p.name: sha(p.read_bytes()) for p in folder.glob("*.csv")})
+    profile = observe(folder)
     basic = profile["basic"]
     require(basic["op_name"] == v["symbol"] + "_kernel" and int(basic["block_dim"]) == v["blocks"],
             "采集与候选或工作块不符")
@@ -122,7 +130,7 @@ def _collect_once(root, design, i):
 
 def collect_profile(root, design, i):
     report = _collect_once(root, design, i)
-    if design["kind"] != "softmax" or not report["issue"]:
+    if design["kind"] not in feedback.KINDS or not report["issue"]:
         return report
     # Retain the complete suspect launch. Never retry any graph timing here.
     label = f"profile-v{i}"
@@ -133,7 +141,10 @@ def collect_profile(root, design, i):
         log.rename(first / log.name)
     (root / f"launch-v{i}.json").rename(first / "launch.json")
     print(f"v{i} 计数异常，保留现场并补采一次", flush=True)
-    return _collect_once(root, design, i)
+    retry = _collect_once(root, design, i)
+    if design["kind"] == "matmul_relu":
+        require(not retry["issue"], "MIX 补采仍有异常，请检查对应诊断和计数器")
+    return retry
 
 
 def extend(root, design, profile, winner=None):
@@ -158,7 +169,9 @@ def run(args):
     save(root / "spec.json", read_case(args.spec))
     chip = probe()
     require(chip.split("_")[0] == design["target"]["soc"], "目标机型与规格不符")
-    adaptive = design["kind"] == "softmax"
+    adaptive = design["kind"] in feedback.KINDS
+    if design["kind"] == "matmul_relu":
+        require(os.environ["TILELANG_DEFAULT_TARGET"] == "pto", "MIX 直通验证需要 PTO 生成代码")
     config = dict(protocol=feedback.PROTOCOL if adaptive else "tl950-v1",
                   seed=args.seed, batches=args.batches, rounds=args.rounds, plan=signature(design),
                   device=args.device, frequency=args.frequency, arch=3510, chip=chip,
