@@ -92,14 +92,14 @@ def priority(v, counters, experiment):
     return sorted(options, key=lambda other: (-scores[options[other]], other))
 
 
-def schedule(v, rivals, batches, seed, independent):
+def schedule(v, rivals, batches, seed, independent, *, variant_count=len(VARIANTS)):
     """Randomize pairs without mixing ranking samples and final confirmation."""
     require(1 <= batches <= 128 and rivals and v not in rivals and
             len(set(rivals)) == len(rivals), "配对计划无效")
     rng = random.Random(seed)
     groups = []
     for other in rivals:
-        require(v in range(len(VARIANTS)) and other in range(len(VARIANTS)), "未知候选")
+        require(v in range(variant_count) and other in range(variant_count), "未知候选")
         flip = rng.randrange(2)
         for i in range(batches):
             groups.append([v, other] if (i + flip) % 2 else [other, v])

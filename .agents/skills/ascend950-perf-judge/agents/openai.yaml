@@ -1,4 +1,4 @@
 interface:
-  display_name: "Ascend 950 算子性能评估"
-  short_description: "检查算子距离性能下界的差距，分析上板数据并选择下一轮实验"
-  default_prompt: "用 $ascend950-perf-judge 判断这个算子在 Ascend 950 上是否接近极限，说明证据和下一步实验。"
+  display_name: "Ascend 950 算子开发与优化"
+  short_description: "生成 TileLang 或 Ascend C 算子，验证精度、分析采集并调优"
+  default_prompt: "用 $ascend950-perf-judge 从 Golden 开发 Ascend 950 算子，优先 TileLang，完成验证、调优并说明性能证据与边界。"

@@ -1,0 +1,103 @@
+"""Reconstruct a run from immutable inputs. No generated Python is executed."""
+import math
+import re
+
+from ..evaluator import require, valid_text
+from ..judge import read_case
+from ..offline.agent import sha
+from .debug import diagnose
+from .pipeline import diagnostic
+from .plan import ATOL, RTOL, dataset, load, signature
+from .policy import confirmation, queue
+
+
+def replay(root):
+    def read(name):
+        return read_case(root / (name + ".json"))
+
+    design = load(root / "golden.txt", root / "spec.json")
+    cfg, settings = read("config"), read("settings")
+    require(cfg.get("protocol", "pilot") in ("pilot", "tl950-v1"), "未知实验版本")
+    require(read("plan") == design and signature(design) == cfg["plan"], "Golden、规格或设计不一致")
+    require(type(cfg["seed"]) is int and 0 <= cfg["seed"] < 2**32 and
+            type(cfg["batches"]) is int and 20 <= cfg["batches"] <= 128 and
+            type(cfg["rounds"]) is int and 1 <= cfg["rounds"] <= 3 and
+            valid_text(cfg["device"]) and valid_text(cfg["frequency"]), "冻结参数不合法")
+    variants = design["variants"]
+    order = queue(variants, diagnostic(design, root, 0))
+    require(settings == dict(cfg, order=order), "实验顺序与基线采集不符")
+    checks = read("checks")
+    meta, entries = checks["meta"], checks["entries"]
+    require(meta["runtime_soc"] == cfg["chip"] and meta["runtime_soc"].split("_")[0] == design["target"]["soc"]
+            and meta["backend"] == cfg["backend"] and cfg["backend"] in ("pto", "ascend")
+            and meta["arch"] == cfg["arch"] == 3510 and meta["aiv"] == design["target"]["aiv"],
+            "设备或后端不匹配")
+    require(set(entries) == set(map(str, order)), "候选覆盖不完整")
+    identities = []
+    limits = []
+    for seed in (cfg["seed"], (cfg["seed"] + 1) % 2**32):
+        inputs, expected, identity = dataset(design, seed)
+        identities.append(identity)
+        limits.append(ATOL + RTOL * max(abs(float(expected.min())), abs(float(expected.max()))))
+        del inputs, expected
+
+    def verify(check, index):
+        error = check["max_abs"]
+        require(check["dataset"] == identities[index] and check["checked"] == design["size"]
+                and check["atol"] == ATOL and check["rtol"] == RTOL and check["guards"] is True
+                and check["passed"] is True and check["mismatches"] == check["nonfinite"] == 0
+                and check["first"] is None and math.isfinite(error) and 0 <= error <= limits[index]
+                and re.fullmatch("[0-9a-f]{64}", check["output"]), "精度、输入或保护区记录异常")
+        if error == 0:
+            require(check["output"] == identities[index]["reference"], "零误差输出与参考摘要不一致")
+
+    for i in order:
+        entry, variant = entries[str(i)], variants[i]
+        require(sha((root / f"v{i}.py").read_bytes()) == variant["sha256"], "候选源文件已改变")
+        if entry["status"] == "compile_error":
+            log = (root / f"compile-v{i}.log").read_text(encoding="utf-8")
+            require(diagnose("compile", log) == entry["diagnosis"] and
+                    entry["diagnosis"]["action"] == "skip_candidate", "编译诊断不一致")
+            continue
+        require(entry == read(f"check-v{i}"), "候选验证日志不匹配")
+        artifact = entry["artifact"]
+        require(artifact["source"] == variant["sha256"] and
+                re.fullmatch("[0-9a-f]{64}", artifact["lowered"]) and
+                entry["build"] == signature([meta, artifact]) + f"/v{i}", "构建摘要不符")
+        if entry["status"] == "precision_error":
+            require(entry["checks"][-1]["passed"] is False and entry["checks"][-1]["mismatches"] > 0,
+                    "失败候选没有精度错误记录")
+            continue
+        group = entry["checks"]
+        require(entry["status"] == "pass" and len(group) == 3, "缺少两种输入及图回放验证")
+        for index, check in zip((0, 1, 0), group):
+            verify(check, index)
+        require(group[0] == group[2], "图回放与直接计算结果不同")
+
+    logs = {}
+
+    def measured(label, order, frozen=None):
+        record = read(label)
+        logs[label] = signature(record)
+        require(read(label + ".plan") == dict(groups=order, frozen=frozen) and record["frozen"] == frozen,
+                "留出计划或场景改变")
+        return record
+
+    result = confirmation(design, settings, meta, entries, measured)
+    if "protocol" in cfg or (root / "timing-digests.json").exists():
+        require(logs == read("timing-digests"), "原始筛选或确认样本已变化")
+    require(result == read("result"), "复算与保留的结论不一致")
+    winner = result["version"]
+    final = read("final")
+    verify(final["last"], 0)
+    verify(final["result"], 1)
+    last = read(f"confirm-{len(result['rounds']) - 1}")["rows"][-1][0]
+    require(final["last"] == entries[str(last)]["checks"][0] and final["version"] == winner
+            and final["result"] == entries[str(winner)]["checks"][1], "最终复验发生变化")
+    for i in {0, winner}:
+        launch = read(f"launch-v{i}")
+        entry = entries[str(i)]
+        require(launch == dict(meta=meta, entry=dict(entry, checks=entry["checks"][:1])),
+                "采集构建、输入或精度与计时环境不一致")
+        require(diagnostic(design, root, i) == read(f"profile-v{i}/diagnosis"), "采集 CSV 或诊断已变化")
+    return design, result

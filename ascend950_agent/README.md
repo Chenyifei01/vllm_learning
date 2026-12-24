@@ -1,4 +1,12 @@
-# Ascend 950 算子性能评估 Agent
+# Ascend 950 算子开发与性能评估 Agent
+
+**[TileLang 快速开始](tl/README.md)**　从 Python Golden 与张量规格生成 SIMD / SIMT 候选，检查编译与精度，读取 msOpProf，独立计时并交付带 PyTorch 对照的前向算子。当前支持连续 FP32 逐元素融合和特定末轴 RMSNorm，实板验证环境为 950DT 和 PTO。
+
+```bash
+python -B -m ascend950_agent.tl plan ascend950_agent/examples/offline/rmsnorm.py --spec ascend950_agent/examples/offline/rmsnorm.json --out ascend950_agent/runs/first-tilelang
+```
+
+主机可运行 plan、debug、replay 和 compare。实板运行 doctor 与 run。用 `--repeat-seed` 追加独立输入和跨轮检查。详细契约和每轮输出见[开发说明](tl/README.md)。
 
 给定一个算子、一组输入和一块特定配置的 950，Agent 要回答两个独立问题。
 

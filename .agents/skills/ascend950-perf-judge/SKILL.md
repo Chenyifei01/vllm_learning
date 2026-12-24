@@ -1,6 +1,6 @@
 ---
 name: ascend950-perf-judge
-description: 从 Python Golden 离线设计 Ascend 950PR、950DT 算子，生成支持的 Ascend C 候选，调用 CANNBot 复核缓冲区与历史采集，依据独立计时和 msOpProf 证据决定继续搜索、切换设计、复测或停止。
+description: 从 Python Golden 设计 Ascend 950PR、950DT 算子。支持 TileLang Ascend 和 Ascend C 代码生成、实板编译、精度调试、msOpProf 分析、自动调优与候选交付，调用 CANNBot 交叉核对历史采集并判断何时停止。
 ---
 
 # Ascend 950 算子评估
@@ -9,6 +9,9 @@ description: 从 Python Golden 离线设计 Ascend 950PR、950DT 算子，生成
 
 ## 选择入口
 
+- 用户要求 TileLang 时优先走 [TileLang 开发与调优](../../../ascend950_agent/tl/README.md)。用 `python -B -m ascend950_agent.tl plan <Golden.py> --spec <规格.json> --out <新目录>` 检查算子契约和候选。未匹配的图明确说明缺口，保留用户要求的编程语言、精度和签名。
+- 已授权且空闲的 950 上先用 `tl doctor` 核实环境，再用 `tl run` 完成生成、编译、对照、采集、搜索和独立交付验证。性能任务优先指定两个不同种子，依次执行，记录实际后端及频率策略。遇到错误用 `tl debug` 对首个失败日志分类。只隔离有证据的可恢复错误，不能以降低精度标准通过验收。
+- 使用 `tl replay` 复核每轮，`tl compare` 对照多个种子。只有验收记录齐全时才交付 solution.py 和 test_solution.py。分别报告独立计时、配对降幅、保留版本和按配对中位数领先的版本。跨轮冲突必须指出。区分 NPU 图回放、ACL 事件和框架端到端口径。
 - 对支持生成的同形 FP32 逐元素图，按[逐元素实板说明](../../../ascend950_agent/offline/README.md#逐元素实板实验和回放)在已授权且空闲的健康设备运行 `offline.board`。完成后用同一 Golden 和规格加 `--replay` 核对。检查时间顺序漂移，复测时使用新目录并保留前次结论。单次采集只用于诊断。
 
 - 不使用设备时优先读[离线说明](../../../ascend950_agent/offline/README.md)。对静态张量表达式和输入规格，运行 `python -X utf8 -m ascend950_agent.offline plan <Golden.py> --spec <规格.json> --out <新目录>`。已安装可信 CANNBot 时先 doctor，再加 --cannbot 检查配槽。支持生成的图可以加 --check-host。已有目录用 --verify。缺少硬件预算时保留缺项，不将示例场景视为设备事实。
