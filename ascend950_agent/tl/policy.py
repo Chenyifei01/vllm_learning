@@ -17,7 +17,7 @@ def direction(a, b):
             return "control"
     if a["stages"] != b["stages"]:
         changes.append("pipeline")
-    if (a["mode"], a["threads"]) != (b["mode"], b["threads"]):
+    if (a["mode"], a["threads"], a.get("normalize")) != (b["mode"], b["threads"], b.get("normalize")):
         changes.append("algorithm")
     return changes[0] if len(changes) == 1 else "control"
 
@@ -35,7 +35,7 @@ def queue(variants, profile):
 def groups(base, others, count, seed, independent):
     if not others:
         return [[base] for _ in range(count)]
-    return schedule(base, others, count, seed, independent, variant_count=16)
+    return schedule(base, others, count, seed, independent, variant_count=24)
 
 
 def measured(record, base, order):

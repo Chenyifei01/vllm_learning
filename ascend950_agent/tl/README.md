@@ -15,8 +15,9 @@ python -B -m ascend950_agent.tl plan "$e.py" --spec "$e.json" --out ascend950_ag
 |---|---|
 | [逐元素融合](point.py) | 1 至 4 个同形连续 FP32 输入，单输出。支持加、减、乘、平方、负号、exp、sqrt、sinh 和有限标量常数，1 至 12 步，总元素数是 64 的倍数。比较 SIMD、SIMT、tile 和流水级数，至多 8 个版本。 |
 | [RMSNorm](rms.py) | 与[示例](../examples/offline/rmsnorm.py)同构的 x[R,D]、gamma[D]、末轴均方加正 epsilon、rsqrt、缩放，仅输出 y。连续 FP32，D 为 128 至 4096 的 2 次幂。尝试两种逻辑块数、每次 1 或 2 行、单级或双级流水、SIMT 归约和显式 SIMD 归约，至多 16 个版本。 |
+| [Softmax](softmax.py) | 单输入二维连续 FP32，有限值，末轴归一化。D 为 1 至 8192，支持非对齐尾部。可用 `x.softmax(-1)`、`torch.softmax(x, dim=-1)` 或[稳定分解](../examples/offline/softmax.py)。初始最多 8 个版本，结合两次采集最多 24 个。 |
 
-两类最多 2²⁴ 个输出元素。均匀整除分块不丢弃尾部，某些质数形状的并行度可能很低。流水条件或数据缓冲预算不满足时排除相应组合。静态解析不执行传入的 Python，也不编译用户目录里保存的头文件或候选。未支持的图可走[离线分析](../offline/README.md)，无法据此承诺生成或验证该算子。当前入口不接受任意外部 TileLang 工程。
+每类最多 2²⁴ 个输出元素。均匀整除分块不丢弃尾部，某些质数形状的并行度可能很低。流水条件或数据缓冲预算不满足时排除相应组合。静态解析不执行传入的 Python，也不编译用户目录里保存的头文件或候选。未支持的图可走[离线分析](../offline/README.md)，无法据此承诺生成或验证该算子。当前入口不接受任意外部 TileLang 工程。
 
 ## 实板运行
 
@@ -25,14 +26,25 @@ python -B -m ascend950_agent.tl plan "$e.py" --spec "$e.json" --out ascend950_ag
 ```bash
 export TILELANG_DEFAULT_TARGET=pto
 python -B -m ascend950_agent.tl doctor
-e=ascend950_agent/examples/offline/fused
-r=ascend950_agent/runs/tl-fused
-python -B -m ascend950_agent.tl run "$e.py" --spec "$e.json" --device card-A --frequency default --out "$r" --seed 950 --repeat-seed 2027 --batches 48
+e=ascend950_agent/examples/offline/softmax
+r=ascend950_agent/runs/tl-softmax
+python -B -m ascend950_agent.tl run "$e.py" --spec "$e.json" --device card-A --frequency default --out "$r" --seed 950 --repeat-seed 2027 --batches 56 --rounds 3
 python -B -m ascend950_agent.tl replay "$r/seed-950"
 python -B -m ascend950_agent.tl compare "$r/seed-950" "$r/seed-2027"
 ```
 
 `--device` 是匿名标签，`--frequency` 是实际频率策略的记录。程序使用唯一可见设备 0，不改频率。省略 `--repeat-seed` 时直接向 `$r` 写一轮结果。多种子模式逐个运行，保留全部记录和 `comparison.json`。每个种子另用其后继种子复验，默认 40 批，允许 20 至 128 批。默认最多两轮确认，`--rounds` 可选 1 至 3。
+
+## Softmax 如何用采集结果生成下一批代码
+
+[示例规格](../examples/offline/softmax.json)为 1001 × 4093。每次只读写一行的 4093 个有效元素。SIMT 在归约前把多出的 3 个位置设为负无穷。SIMD 的最后一个向量有 61 个有效元素，掩码排除其余位置，防止填充值改变最大值或分母。输入与输出缓冲按填充后的行宽和流水级数预算。
+
+1. `plan.json` 和 `design.md` 列出初始版本。先采集 v0，根据向量或标量、搬运、块间不均衡信号分别尝试倒数乘法、三级流水、另一组整行分块。新增版本和采集摘要写入 `refinement.json`。
+2. `explore/` 记录独立的编译、验证和随机配对。对探索优选版再次采集。若仍为 v0 则复用原采集。根据新信号补充对照，`feedback.json` 记录选型与参数。分块和搬运可能互相影响，在这两个方向上都尝试匹配的分块与流水组合，避免仅因最大块耗时与均值之比跨过 1.3 而漏测另一个方向。已测组合和超预算组合跳过。
+3. `settings.json` 冻结扩展后的设计摘要与顺序。重新验证所有版本，独立筛选、确认并复验，探索样本不会进入验收。最终版本变化时另采集。两次生成后结束扩展，确认预算由 `--rounds` 控制。不同种子若产生不同候选集合，`compare` 拒绝合并，保留各自结论。
+4. 计数缺失或明显低于单次读取量时保留原始采集，最多补采一次。D ≥ 128 时，搬运计数超过计划两倍、向量或读入耗时缺失或为零也触发补采。原始资料在 `profile-vN-first/`。再次异常则停用该采集的生成建议。此过程不丢弃任何图计时批次。
+
+[精度检查](softmax_contract.py)使用分块 FP64 参考值，覆盖全负尾峰、全等、极端差值、并列峰值和近均匀分布。除逐点容差外，每个结果都须有限且位于 [0, 1]，每行用 FP64 求和后与 1 的绝对偏差不得超过 1e-5。逐点通过但行和超限的版本同样不能计时。独立交付测试使用 PyTorch FP64 对照。
 
 ## 调试和交付
 

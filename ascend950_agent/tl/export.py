@@ -4,6 +4,7 @@ from statistics import median
 from ..evaluator import require
 from ..judge import read_case
 from .plan import ATOL, RTOL, save
+from .softmax_contract import ROW_ATOL
 
 
 def _wrapper(design, index, backend):
@@ -45,11 +46,26 @@ def run(*inputs):
 
 def _test(design):
     lines = ["import torch", "import torch_npu", "from solution import SHAPES, run", "",
-             "torch.npu.set_device(0)", "torch.manual_seed(2027)",
-             "xs = [torch.rand(shape, dtype=torch.float32) * 0.75 for shape in SHAPES]"]
-    if design["kind"] == "rmsnorm":
-        lines += ["x, weight = xs", "x = x.double()", f"expected = x * torch.rsqrt((x*x).mean(-1, keepdim=True) + {design['eps']!r}) * weight"]
+             "torch.npu.set_device(0)", "torch.manual_seed(2027)"]
+    random_inputs = "xs = [torch.rand(shape, dtype=torch.float32) * 0.75 for shape in SHAPES]"
+    if design["kind"] == "softmax":
+        lines += [
+            "x = torch.randint(-8192, 8193, SHAPES[0], dtype=torch.float32) / 1024",
+            "x[0] -= 128",
+            "x[0, -1] = -119",
+            "x[1:2].fill_(-3.5)",
+            "x[2:4].fill_(-1024)",
+            "x[2:4, -1] = 1024",
+            "x[3:4, 0] = 1024",
+            "x[4:5] *= 2.0**-14",
+            "xs = [x]",
+            "expected = torch.softmax(x.double(), dim=-1)",
+        ]
+    elif design["kind"] == "rmsnorm":
+        lines += [random_inputs, "x, weight = xs", "x = x.double()",
+                  f"expected = x * torch.rsqrt((x*x).mean(-1, keepdim=True) + {design['eps']!r}) * weight"]
     else:
+        lines.append(random_inputs)
         graph = design["graph"]
         idx = 0
         for node in graph["nodes"]:
@@ -66,8 +82,16 @@ def _test(design):
                 value = f"torch.{op}({args[0]})"
             lines.append(f"{node['id']} = {value}")
         lines.append("expected = " + graph["outputs"][0])
-    return "\n".join(lines + ["actual = run(*(x.npu() for x in xs)).cpu()",
-                             f"torch.testing.assert_close(actual, expected.float(), atol={ATOL!r}, rtol={RTOL!r})",
+    lines.append("actual = run(*(x.npu() for x in xs)).cpu()")
+    if design["kind"] == "softmax":
+        lines += [
+            "if not (torch.isfinite(actual) & (actual >= 0) & (actual <= 1)).all():",
+            '    raise AssertionError("Softmax probabilities must be finite and in [0, 1]")',
+            "row_error = (actual.sum(dim=-1, dtype=torch.float64) - 1).abs().max().item()",
+            f"if row_error > {ROW_ATOL!r}:",
+            '    raise AssertionError(f"Softmax maximum row sum error: {row_error}")',
+        ]
+    return "\n".join(lines + [f"torch.testing.assert_close(actual, expected.float(), atol={ATOL!r}, rtol={RTOL!r})",
                              'print("PASS", tuple(actual.shape))', ""])
 
 
@@ -97,12 +121,42 @@ def report(design, result, root):
         original = next(t for t in result["case"]["search"]["trials"] if t["build"].endswith("/v0"))
         reduction = median(1 - a / b for a, b in original["pairs_us"])
         lines += ["", f"按每对起始版本 v0 的耗时为分母，本轮保留版本的降幅中位数为 {reduction:.2%}。"]
+    sampled = {0, i}
+    if design["kind"] == "softmax" and (root / "feedback.json").exists():
+        lines += ["", "## 从采集到候选", "",
+                  "探索样本只用于确定下一次采集的对象。最终筛选与独立确认重新计时。", "",
+                  "|采集对象|诊断指标|读数|新增版本|", "|---|---|---:|---|"]
+        for path in ("refinement.json", "feedback.json"):
+            data = read_case(root / path)
+            k = data.get("winner", 0)
+            sampled.add(k)
+            labels = "、".join(f"v{v['id']}" for v in data["added"]) or "无"
+            lines.append(f"|v{k}|{data['basis'] or '无可用信号'}|{data['value'] or '—'}|{labels}|")
+        lines += ["", "|版本|模式|逻辑块|流水级数|归一化|校验结果|", "|---|---|---:|---:|---|---|"]
+        checks = read_case(root / "checks.json")["entries"]
+        for item in design["variants"]:
+            k = item["id"]
+            norm = "除法" if item["normalize"] == "divide" else "乘倒数"
+            lines.append(f"|[v{k}](v{k}.py)|{item['mode']}|{item['blocks']}|{item['stages']}|"
+                         f"{norm}|{checks[str(k)]['status']}|")
+        tests = checks[str(i)]["checks"]
+        err = max(c["row_check"]["max_row_error"] for c in tests)
+        lines += ["", f"保留版本逐点最大绝对误差为 {max(c['max_abs'] for c in tests):.4g}，"
+                  f"最大行和偏差为 {err:.4g}。"]
     lines += ["", "## 采集与精度", ""]
-    for k in sorted({0, i}):
+    for k in sorted(sampled):
         d = read_case(root / f"profile-v{k}/diagnosis.json")
         lines.append(f"- v{k} 的 msOpProf Task Duration 为 {d['basic']['task_duration_us']:.4f} μs，仅用于诊断。")
+        if d.get("first_attempt"):
+            lines.append("- 首次计数异常，已保留原始记录。此处使用一次独立补采。")
         if d["issue"]:
             lines.append("- " + d["issue"])
+        elif design["kind"] == "softmax":
+            m = d["metrics"]
+            if all(field in m for field in ("aiv_vec_mean_us", "aiv_mte2_mean_us", "gm_to_ub_kb")):
+                lines.append(f"- v{k} 每个逻辑块的向量和输入搬运平均耗时分别为 "
+                             f"{m['aiv_vec_mean_us']:.4f} 和 {m['aiv_mte2_mean_us']:.4f} μs，"
+                             f"GM 到 UB 总计 {m['gm_to_ub_kb']:.2f} KB。各流水可重叠。")
         elif d["experiment"]:
             hint = d["experiment"]
             lines.append(f"- {hint.get('basis', '')} 提示可验证的假设。{hint.get('change', '')}")
@@ -110,6 +164,9 @@ def report(design, result, root):
     for k, c in checks.items():
         if c["status"] != "pass":
             lines.append(f"- v{k} 已排除。{c['diagnosis']['message']}")
+    if design["kind"] == "softmax":
+        lines += ["", "交付测试以 PyTorch FP64 Softmax 为参考，要求概率有限且位于 [0, 1]，"
+                  f"每行概率和与 1 的绝对偏差不超过 {ROW_ATOL:g}。"]
     lines += ["", "每个入选版本均通过两种输入和图回放校验，检查输入未被改写及输出前后保护区。"
               "保护区无法覆盖所有非法读取。结论仅限本次形状、后端与热态协议。"]
     return "\n".join(lines) + "\n"

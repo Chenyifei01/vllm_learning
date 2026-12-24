@@ -13,9 +13,9 @@ from ..judge import read_case
 from ..msopprof_reader import transfer_warning
 from ..offline.agent import sha
 from ..offline.profiling import observe
+from . import feedback
 from .debug import diagnose
-from .plan import load, save, signature, write
-from .policy import queue
+from .plan import expand, load, save, signature, write
 
 METRICS = "PipeUtilization,Memory,L2Cache"
 
@@ -60,8 +60,7 @@ def launch(root, label, args):
         raise ValueError(f"{label} 失败，详见 {log.name} 和 failure.json")
 
 
-def diagnostic(design, root, i):
-    folder = root / f"profile-v{i}"
+def _diagnostic(design, folder, i):
     profile = observe(folder)
     v = design["variants"][i]
     basic = profile["basic"]
@@ -70,20 +69,44 @@ def diagnostic(design, root, i):
     planned = sum(design["inputs"])
     if design["kind"] == "rmsnorm":
         planned += (v["blocks"] - 1) * design["cols"]
-    issue = transfer_warning(profile["metrics"].get("gm_to_ub_kb"), planned * 4)
+    metrics = profile["metrics"]
+    kb = metrics.get("gm_to_ub_kb")
+    issue = transfer_warning(kb, planned * 4)
+    if not issue and design["kind"] == "softmax" and design["cols"] >= 128:
+        # These kernels read each row once. Allow ample room for cache-line
+        # rounding, but reject contradictory or grossly inflated counters.
+        if kb * 1024 > 2 * planned * 4 or any(
+                metrics.get(k, 0) <= 0 for k in ("aiv_vec_mean_us", "aiv_mte2_mean_us")):
+            issue = "单次读取的 Softmax 搬运量或向量、读入流水计数异常，暂停据此推断瓶颈。"
     if issue:
         profile["warnings"].append(issue)
         profile["experiment"] = None
     return dict(profile, issue=issue, csv={p.name: sha(p.read_bytes()) for p in folder.glob("*.csv")})
 
 
-def collect_profile(root, design, i):
+def diagnostic(design, root, i):
     label = f"profile-v{i}"
+    report = _diagnostic(design, root / label, i)
+    first = root / (label + "-first")
+    if first.exists():
+        previous = _diagnostic(design, first, i)
+        require(previous["issue"] and read_case(first / "diagnosis.json") == previous and
+                read_case(first / "launch.json") == read_case(root / f"launch-v{i}.json"),
+                "补采前的异常、启动构建或精度记录不一致")
+        report["first_attempt"] = signature(previous)
+    return report
+
+
+def _collect_once(root, design, i):
+    label = f"profile-v{i}"
+    config = "config.json"
+    if i:
+        config = "settings.json" if (root / "settings.json").exists() else feedback.EXPLORATION
     with tempfile.TemporaryDirectory() as temp:
         name = design["variants"][i]["symbol"] + "_kernel"
         launch(root, label, ["msopprof", "--aic-metrics", METRICS, "--launch-count", "1",
                              "--kernel-name", name, "--output", temp, sys.executable, "-B", "-m",
-                             "ascend950_agent.tl.runtime", str(root), "config.json", str(i)])
+                             "ascend950_agent.tl.runtime", str(root), config, str(i)])
         tables = list(Path(temp).rglob("OpBasicInfo*.csv"))
         require(len(tables) == 1, "缺少唯一 OpBasicInfo，无法归属采集")
         dest = root / label
@@ -95,6 +118,32 @@ def collect_profile(root, design, i):
     report = diagnostic(design, root, i)
     save(dest / "diagnosis.json", report)
     return report
+
+
+def collect_profile(root, design, i):
+    report = _collect_once(root, design, i)
+    if design["kind"] != "softmax" or not report["issue"]:
+        return report
+    # Retain the complete suspect launch. Never retry any graph timing here.
+    label = f"profile-v{i}"
+    first = root / (label + "-first")
+    (root / label).rename(first)
+    (root / (label + ".log")).rename(first / "profile.log")
+    for log in root.glob(label + ".init-*.log"):
+        log.rename(first / log.name)
+    (root / f"launch-v{i}.json").rename(first / "launch.json")
+    print(f"v{i} 计数异常，保留现场并补采一次", flush=True)
+    return _collect_once(root, design, i)
+
+
+def extend(root, design, profile, winner=None):
+    design, evidence = expand(design, profile, winner)
+    save(root / ("refinement.json" if winner is None else "feedback.json"), evidence)
+    for v in evidence["added"]:
+        with (root / f"v{v['id']}.py").open("xb") as f:
+            f.write(design["variants"][v["id"]]["source"].encode())
+    print(f"msOpProf v{winner or 0} {evidence['basis']} → 追加 {len(evidence['added'])} 个候选", flush=True)
+    return design
 
 
 def run(args):
@@ -109,15 +158,26 @@ def run(args):
     save(root / "spec.json", read_case(args.spec))
     chip = probe()
     require(chip.split("_")[0] == design["target"]["soc"], "目标机型与规格不符")
-    config = dict(protocol="tl950-v1", seed=args.seed, batches=args.batches, rounds=args.rounds, plan=signature(design),
+    adaptive = design["kind"] == "softmax"
+    config = dict(protocol=feedback.PROTOCOL if adaptive else "tl950-v1",
+                  seed=args.seed, batches=args.batches, rounds=args.rounds, plan=signature(design),
                   device=args.device, frequency=args.frequency, arch=3510, chip=chip,
                   backend=os.environ["TILELANG_DEFAULT_TARGET"])
     save(root / "config.json", config)
     initial = collect_profile(root, design, 0)
-    settings = dict(config, order=queue(design["variants"], initial))
-    save(root / "settings.json", settings)
+    pilot = 0
+    if adaptive:
+        design = extend(root, design, initial)
+        (root / "explore").mkdir()
+        save(root / feedback.EXPLORATION, feedback.settings(config, design, initial))
+        launch(root, "explore", [sys.executable, "-B", "-m", "ascend950_agent.tl.runtime",
+                                 str(root), feedback.EXPLORATION])
+        pilot, _ = feedback.verify_exploration(root, config, design, initial)
+        sample = collect_profile(root, design, pilot) if pilot else initial
+        design = extend(root, design, sample, pilot)
+    save(root / "settings.json", feedback.settings(config, design, initial))
     launch(root, "tune", [sys.executable, "-B", "-m", "ascend950_agent.tl.runtime", str(root), "settings.json"])
     choice = read_case(root / "result.json")["version"]
-    if choice:
+    if choice and choice != pilot:
         collect_profile(root, design, choice)
     return choice

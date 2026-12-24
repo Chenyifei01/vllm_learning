@@ -1,9 +1,9 @@
 # Ascend 950 算子开发与性能评估 Agent
 
-**[TileLang 快速开始](tl/README.md)**　从 Python Golden 与张量规格生成 SIMD / SIMT 候选，检查编译与精度，读取 msOpProf，独立计时并交付带 PyTorch 对照的前向算子。当前支持连续 FP32 逐元素融合和特定末轴 RMSNorm，实板验证环境为 950DT 和 PTO。
+**[TileLang 快速开始](tl/README.md)**　从 Python Golden 与张量规格生成 SIMD / SIMT 候选，检查编译与精度，读取 msOpProf，独立计时并交付带 PyTorch 对照的前向算子。当前支持连续 FP32 逐元素融合、特定末轴 RMSNorm 和二维末轴 Softmax，实板验证环境为 950DT 和 PTO。
 
 ```bash
-python -B -m ascend950_agent.tl plan ascend950_agent/examples/offline/rmsnorm.py --spec ascend950_agent/examples/offline/rmsnorm.json --out ascend950_agent/runs/first-tilelang
+python -B -m ascend950_agent.tl plan ascend950_agent/examples/offline/softmax.py --spec ascend950_agent/examples/offline/softmax.json --out ascend950_agent/runs/first-tilelang
 ```
 
 主机可运行 plan、debug、replay 和 compare。实板运行 doctor 与 run。用 `--repeat-seed` 追加独立输入和跨轮检查。详细契约和每轮输出见[开发说明](tl/README.md)。
@@ -13,7 +13,7 @@ python -B -m ascend950_agent.tl plan ascend950_agent/examples/offline/rmsnorm.py
 1. **还有多少时间可能省掉？** 有可信的物理下界时，给出剩余耗时降幅的保守上限。缺少下界时，保留经验对照和证据缺口。
 2. **下一轮值得做什么？** 根据计时不确定性、已试方向和剩余假设，选择继续、换方案、复测或停止。一次搜索结束后仍可能发现更好的算法。
 
-Agent 由 [Codex 技能](../.agents/skills/ascend950-perf-judge/SKILL.md)、Python 评估器、[950 设备微基准](bench/README.md)、[Golden 设计与代码生成](offline/README.md)和 [RMSNorm 搜索程序](rmsnorm/README.md)组成。Codex 读取 Golden、代码和实验记录，解释哪些工作不可省略。评估器负责流量、模型时间、区间和停止判断。实板入口覆盖微基准、部分 FP32 逐元素融合和固定列宽 RMSNorm。其他算子的编译、正确性验证和计时仍由外部测试程序负责。程序不能验证物理假设和测试报告的真实性。
+Agent 由 [Codex 技能](../.agents/skills/ascend950-perf-judge/SKILL.md)、Python 评估器、[950 设备微基准](bench/README.md)、[Golden 设计与代码生成](offline/README.md)、[TileLang 开发与调优](tl/README.md)和 [RMSNorm 搜索程序](rmsnorm/README.md)组成。Codex 读取 Golden、代码和实验记录，解释哪些工作不可省略。评估器负责流量、模型时间、区间和停止判断。Softmax 的实板流程还会根据基线与探索优选版的计数器补充候选。未覆盖算子的编译、正确性验证和计时仍由外部测试程序负责。程序不能验证物理假设和测试报告的真实性。
 
 ## 没有设备时从 Golden 开始
 

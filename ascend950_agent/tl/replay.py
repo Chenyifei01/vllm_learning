@@ -5,10 +5,12 @@ import re
 from ..evaluator import require, valid_text
 from ..judge import read_case
 from ..offline.agent import sha
+from . import feedback
 from .debug import diagnose
 from .pipeline import diagnostic
 from .plan import ATOL, RTOL, dataset, load, signature
-from .policy import confirmation, queue
+from .policy import confirmation
+from .softmax_contract import validate_row_check
 
 
 def replay(root):
@@ -17,17 +19,22 @@ def replay(root):
 
     design = load(root / "golden.txt", root / "spec.json")
     cfg, settings = read("config"), read("settings")
-    require(cfg.get("protocol", "pilot") in ("pilot", "tl950-v1"), "未知实验版本")
+    require(cfg.get("protocol", "pilot") in ("pilot", "tl950-v1", feedback.PROTOCOL), "未知实验版本")
+    require((cfg.get("protocol") == feedback.PROTOCOL) == (design["kind"] == "softmax"), "实验版本与算子不符")
     require(read("plan") == design and signature(design) == cfg["plan"], "Golden、规格或设计不一致")
     require(type(cfg["seed"]) is int and 0 <= cfg["seed"] < 2**32 and
             type(cfg["batches"]) is int and 20 <= cfg["batches"] <= 128 and
             type(cfg["rounds"]) is int and 1 <= cfg["rounds"] <= 3 and
             valid_text(cfg["device"]) and valid_text(cfg["frequency"]), "冻结参数不合法")
+    design, expected_settings, pilot, pilot_checks = feedback.reconstruct(root, design, cfg, diagnostic)
     variants = design["variants"]
-    order = queue(variants, diagnostic(design, root, 0))
-    require(settings == dict(cfg, order=order), "实验顺序与基线采集不符")
+    order = expected_settings["order"]
+    require(settings == expected_settings, "实验顺序与基线采集不符")
     checks = read("checks")
     meta, entries = checks["meta"], checks["entries"]
+    if pilot_checks is not None:
+        require(meta == pilot_checks["meta"] and all(entries.get(k) == c for k, c in pilot_checks["entries"].items()),
+                "探索与确认阶段的设备、构建或精度不同")
     require(meta["runtime_soc"] == cfg["chip"] and meta["runtime_soc"].split("_")[0] == design["target"]["soc"]
             and meta["backend"] == cfg["backend"] and cfg["backend"] in ("pto", "ascend")
             and meta["arch"] == cfg["arch"] == 3510 and meta["aiv"] == design["target"]["aiv"],
@@ -43,6 +50,8 @@ def replay(root):
 
     def verify(check, index):
         error = check["max_abs"]
+        if design["kind"] == "softmax":
+            validate_row_check(check.get("row_check"), design["rows"])
         require(check["dataset"] == identities[index] and check["checked"] == design["size"]
                 and check["atol"] == ATOL and check["rtol"] == RTOL and check["guards"] is True
                 and check["passed"] is True and check["mismatches"] == check["nonfinite"] == 0
@@ -65,8 +74,13 @@ def replay(root):
                 re.fullmatch("[0-9a-f]{64}", artifact["lowered"]) and
                 entry["build"] == signature([meta, artifact]) + f"/v{i}", "构建摘要不符")
         if entry["status"] == "precision_error":
-            require(entry["checks"][-1]["passed"] is False and entry["checks"][-1]["mismatches"] > 0,
-                    "失败候选没有精度错误记录")
+            last = entry["checks"][-1]
+            invalid = last["mismatches"] > 0
+            if design["kind"] == "softmax":
+                validate_row_check(last.get("row_check"), design["rows"], passed=False)
+                row = last["row_check"]
+                invalid |= not row["passed"] and row["max_row_error"] is not None
+            require(last["passed"] is False and invalid, "失败候选没有精度错误记录")
             continue
         group = entry["checks"]
         require(entry["status"] == "pass" and len(group) == 3, "缺少两种输入及图回放验证")
@@ -94,7 +108,7 @@ def replay(root):
     last = read(f"confirm-{len(result['rounds']) - 1}")["rows"][-1][0]
     require(final["last"] == entries[str(last)]["checks"][0] and final["version"] == winner
             and final["result"] == entries[str(winner)]["checks"][1], "最终复验发生变化")
-    for i in {0, winner}:
+    for i in {0, pilot, winner}:
         launch = read(f"launch-v{i}")
         entry = entries[str(i)]
         require(launch == dict(meta=meta, entry=dict(entry, checks=entry["checks"][:1])),

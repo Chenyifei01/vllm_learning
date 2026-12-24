@@ -11,9 +11,11 @@ from pathlib import Path
 from ..evaluator import require
 from ..judge import read_case
 from ..offline.agent import sha
+from . import feedback
 from .debug import diagnose, mismatch
 from .plan import ATOL, RTOL, dataset, load, save, signature
 from .policy import REPEATS, WARMUP, confirmation
+from .softmax_contract import properties
 
 GUARD = 64
 
@@ -57,6 +59,7 @@ def compile_one(v, backend):
 class Buffers:
     def __init__(self, torch, design, seeds):
         self.torch = torch
+        self.softmax = design["kind"] == "softmax"
         self.shape = design["tensors"][-1]["shape"]
         self.data = [dataset(design, seed) for seed in seeds]
         self.inputs = [torch.from_numpy(x).npu() for x in self.data[0][0]]
@@ -80,6 +83,9 @@ class Buffers:
             require(np.array_equal(x.cpu().numpy(), base), "输入保护区或只读输入被改写")
         x = data[GUARD:-GUARD]
         result = mismatch(x, expected, ATOL, RTOL, self.shape)
+        if self.softmax:
+            result["row_check"] = properties(x, self.shape)
+            result["passed"] = result["passed"] and result["row_check"]["passed"]
         return dict(result, dataset=identity, output=sha(x), guards=True)
 
 
@@ -118,7 +124,7 @@ def measure(torch, graphs, folder):
     return run
 
 
-def execute(root, settings, design, profile):
+def execute(root, settings, design, profile, *, explore=False):
     hardware = environment()
     import torch
     require(hardware["runtime_soc"] == settings["chip"] and hardware["backend"] == settings["backend"] and
@@ -182,6 +188,10 @@ def execute(root, settings, design, profile):
             logs[label] = signature(data)
             return data
 
+        if explore:
+            save(root / "result.json", feedback.explore(settings, checks, record))
+            save(root / "timing-digests.json", logs)
+            return
         summary = confirmation(design, settings, meta, checks, record)
         save(root / "timing-digests.json", logs)
         winner = summary["version"]
@@ -203,5 +213,13 @@ if __name__ == "__main__":
         folder = Path(sys.argv[1])
         config = read_case(folder / sys.argv[2])
         plan = load(folder / "golden.txt", folder / "spec.json")
+        pilot = sys.argv[2] == feedback.EXPLORATION
+        if plan["kind"] == "softmax" and sys.argv[2] != "config.json":
+            from .pipeline import diagnostic
+            plan, settings, _, _ = feedback.reconstruct(folder, plan, read_case(folder / "config.json"),
+                                                       diagnostic, exploratory=pilot)
+            require(settings == config, "采集与追加候选不一致")
         require(signature(plan) == config["plan"], "输入已变化")
-        execute(folder, config, plan, int(sys.argv[3]) if len(sys.argv) == 4 else None)
+        index = int(sys.argv[3]) if len(sys.argv) == 4 else None
+        exploring = pilot and index is None
+        execute(folder / "explore" if exploring else folder, config, plan, index, explore=exploring)
