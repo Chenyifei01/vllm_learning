@@ -19,6 +19,7 @@ from .mix_profile import observe_mix
 from .plan import MIXED, expand, load, save, signature, write
 
 METRICS = "PipeUtilization,Memory,L2Cache"
+MIX_PROFILE_ATTEMPTS = 4
 
 
 def probe():
@@ -100,33 +101,55 @@ def _diagnostic(design, folder, i):
     return dict(profile, issue=issue, csv={p.name: sha(p.read_bytes()) for p in folder.glob("*.csv")})
 
 
+def _archives(design, root, i):
+    """Ordered destinations for rejected captures. The latest always stays at profile-vN."""
+    if design["kind"] not in feedback.KINDS:
+        return []
+    limit = MIX_PROFILE_ATTEMPTS if design["kind"] in MIXED else 2
+    return [root / f"profile-v{i}-first"] + [root / f"profile-v{i}-attempt-{n}" for n in range(2, limit)]
+
+
 def diagnostic(design, root, i):
+    """Rebuild every retry from its own tables. Only adjacent clean residuals can match."""
     label = f"profile-v{i}"
     residual_issue = "AIC 出现额外读写，需独立补采确认同一组分块的 128 B 配对读写。"
 
-    def sample(folder, repeat=None):
+    def memory_digest(data):
+        return next(h for name, h in data["csv"].items() if name.startswith("Memory"))
+
+    archived = set(root.glob(label + "-*"))
+    ordered = _archives(design, root, i)[:len(archived)]
+    require(archived == set(ordered), "补采记录不连续或超过次数上限")
+    previous, history = None, []
+    for folder in [*ordered, root / label]:
         data = _diagnostic(design, folder, i)
         residual = data["metrics"].get("residual_blocks")
+        repeat = None
+        if residual and previous and previous["issue"] == residual_issue:
+            repeat = previous["metrics"]["residual_blocks"]
+            require(memory_digest(previous) != memory_digest(data), "相邻补采的 Memory 表完全相同，无法独立确认")
         if residual and not data["issue"] and residual != repeat:
             data["issue"] = residual_issue
             data["experiment"] = None
-        return data
-
-    first = root / (label + "-first")
-    if not first.exists():
-        return sample(root / label)
-    previous = sample(first)
-    require(previous["issue"] and read_case(first / "diagnosis.json") == previous and
-            read_case(first / "launch.json") == read_case(root / f"launch-v{i}.json"),
-            "补采前的异常、启动构建或精度记录不一致")
-    repeated = previous["metrics"].get("residual_blocks") if previous["issue"] == residual_issue else None
-    report = sample(root / label, repeated)
-    if repeated and report["metrics"].get("residual_blocks"):
-        def memory_digest(data):
-            return next(h for name, h in data["csv"].items() if name.startswith("Memory"))
-        require(memory_digest(previous) != memory_digest(report), "补采的 Memory 表与首次完全相同，无法独立确认")
-    report["first_attempt"] = signature(previous)
-    return report
+        if history:
+            data["first_attempt"] = history[0]["diagnosis"]
+        if len(history) > 1:
+            data["prior_attempts"] = history.copy()
+        if folder not in archived:
+            return data
+        digest = signature(data)
+        launch_id = signature(read_case(folder / "launch.json"))
+        require(data["issue"] and signature(read_case(folder / "diagnosis.json")) == digest
+                and launch_id == signature(read_case(root / f"launch-v{i}.json")),
+                f"{folder.name} 补采前的异常、启动构建或精度记录不一致")
+        # Legacy two-capture runs only bound the first diagnosis. Longer
+        # chains additionally bind the retained launch logs at every step.
+        logs = {}
+        if len(ordered) > 1:
+            logs = {p.name: sha(p.read_bytes()) for p in folder.glob("*.log")}
+            require("profile.log" in logs, f"{folder.name} 缺少采集日志")
+        history.append(dict(diagnosis=digest, launch=launch_id, logs=logs))
+        previous = data
 
 
 def _collect_once(root, design, i):
@@ -153,22 +176,27 @@ def _collect_once(root, design, i):
 
 
 def collect_profile(root, design, i):
-    report = _collect_once(root, design, i)
-    if design["kind"] not in feedback.KINDS or not report["issue"]:
-        return report
-    # Retain the complete suspect launch. Never retry any graph timing here.
     label = f"profile-v{i}"
-    first = root / (label + "-first")
-    (root / label).rename(first)
-    (root / (label + ".log")).rename(first / "profile.log")
-    for log in root.glob(label + ".init-*.log"):
-        log.rename(first / log.name)
-    (root / f"launch-v{i}.json").rename(first / "launch.json")
-    print(f"v{i} 计数异常，保留现场并补采一次", flush=True)
-    retry = _collect_once(root, design, i)
-    if design["kind"] in MIXED:
-        require(not retry["issue"], "MIX 补采仍有异常，请检查对应诊断和计数器")
-    return retry
+    archives = _archives(design, root, i)
+    report = _collect_once(root, design, i)
+    for attempt, folder in enumerate(archives, 2):
+        if not report["issue"]:
+            break
+        # Retain the complete suspect launch. Never retry any graph timing here.
+        (root / label).rename(folder)
+        (root / (label + ".log")).rename(folder / "profile.log")
+        for log in root.glob(label + ".init-*.log"):
+            log.rename(folder / log.name)
+        (root / f"launch-v{i}.json").rename(folder / "launch.json")
+        print(f"v{i} 计数异常，保留现场并进行第 {attempt}/{len(archives) + 1} 次采集", flush=True)
+        report = _collect_once(root, design, i)
+    if design["kind"] in MIXED and report["issue"]:
+        message = f"MIX 采集 {MIX_PROFILE_ATTEMPTS} 次仍有异常，请检查 {label}/diagnosis.json"
+        paths = [folder / "diagnosis.json" for folder in [*archives, root / label]]
+        attempts = [dict(record=p.relative_to(root).as_posix(), digest=signature(read_case(p))) for p in paths]
+        save(root / "failure.json", dict(diagnose(label, message), stage=label, attempts=attempts))
+        raise ValueError(message)
+    return report
 
 
 def extend(root, design, profile, winner=None):
@@ -200,6 +228,8 @@ def run(args):
                   seed=args.seed, batches=args.batches, rounds=args.rounds, plan=signature(design),
                   device=args.device, frequency=args.frequency, arch=3510, chip=chip,
                   backend=os.environ["TILELANG_DEFAULT_TARGET"])
+    if getattr(args, "fine", False):
+        config["min_gain"] = 0.005
     save(root / "config.json", config)
     initial = collect_profile(root, design, 0)
     pilot = 0

@@ -33,11 +33,21 @@ def _seal(kind, variants):
 
 
 def make(source, spec):
+    experiment = None
+    if isinstance(spec, dict) and "experiment" in spec:
+        spec = spec.copy()
+        experiment = spec.pop("experiment")
+        require(experiment == "attention_alpha", "未知的 TileLang 后续实验")
     plan = prepare(source, spec)
     design = (rms.design(plan, include_simd=True) or softmax.design(plan) or cv.design(plan)
               or attention.design(plan) or point.design(plan))
     design.update(query=plan["query"], scenario=plan["scenario_id"], golden=plan["source_sha256"],
                   tensors=plan["graph"]["tensors"], target=plan["spec"]["target"])
+    if experiment:
+        require(design["kind"] == "attention", "行修正系数实验仅适用于 FlashAttention")
+        design["experiment"] = experiment
+        for v in design["variants"]:
+            v["alpha_fused"] = False
     _seal(design["kind"], design["variants"])
     return design
 
@@ -90,6 +100,8 @@ def write(root, design):
         lines[4:6] = ["每组处理 128 行查询，两个 AIV 各维护 64 行的最大值、分母与输出。逐块读入 K 和 V。",
                       "QK 和 PV 两次从 L0C 直送 UB，未归一化的权重从 UB 直送 L1。表内为每个 AIV 的 UB 数据预算。",
                       "流水级数为编译请求。运行时核对 PTO、MIX 采集、精度与独立计时。"]
+        if design.get("experiment") == "attention_alpha":
+            lines.insert(7, "第二轮反馈将追加行修正系数的融合指数差对照，原始对照仍全部保留。")
     elif mixed:
         lines[2] = (f"FP16 × FP16 → FP32 · M={design['m']} K={design['k']} N={design['n']} · "
                     f"{design['target']['soc']} · {design['target']['aic']} AIC / {design['target']['aiv']} AIV")

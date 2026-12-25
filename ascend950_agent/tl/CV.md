@@ -31,7 +31,7 @@ python -B -m ascend950_agent.tl compare "$r/seed-950" "$r/seed-2027"
 
 1. [源码分析](routes.py)的 `routes` 命令只读 AST。它依据分配位置、切片和别名识别端点。相同的 `T.dual_copy` 也能执行 GM → UB 或 UB → GM。未解析的宏参数记为 unknown。调用点数不含循环次数。双 AIV 分担读写的完整 tile 只计一次。
 2. [PTO 检查](pto_routes.py)核对目标函数、Cube/Vector 分区、`mte_l0c_ub` 的 M 分区与 NZ 到 ND 布局、`mte_ub_l1`、最终写回以及跨核 set/wait 调用。主实验禁止 L0C → GM 中转。回放重新解析 `lowered-vN.txt` 并核对构建摘要。这能证明生成代码包含相应调用，无法单凭出现了同步调用就证明执行顺序完全正确。
-3. [MIX 解析](mix_profile.py)要求每个逻辑块的 cube0、vector0、vector1 各一条。按角色汇总有效耗时及 GM → L1 等计数。UB → GM 等可选字段全为 NA 时保留未知。缺行、重复行、异常流量或意外 L0C → GM 写回会阻止用该次数据指导调优。保留异常采集并补采一次，仍异常则终止。FixPipe 或 MTE3 变忙本身不能确定源和目的地。
+3. [MIX 解析](mix_profile.py)要求每个逻辑块的 cube0、vector0、vector1 各一条。按角色汇总有效耗时及 GM → L1 等计数。UB → GM 等可选字段全为 NA 时保留未知。缺行、重复行、异常流量或意外 L0C → GM 写回会阻止用该次数据指导调优。每个 MIX 采集点含首次最多采集 4 次，逐次归档异常记录，达到上限仍异常则终止。FixPipe 或 MTE3 变忙本身不能确定源和目的地。流水重叠与未覆盖时长的解释见[联合复核说明](Frontier.md)。
 
 ## 单独量化一条片上通路的影响
 

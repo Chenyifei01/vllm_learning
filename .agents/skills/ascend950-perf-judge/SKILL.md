@@ -15,6 +15,9 @@ description: 从 Python Golden 设计 Ascend 950PR、950DT 算子。支持 TileL
 - 950 上有 Cube 与 Vector 交接时检查[片上直通](../../../ascend950_agent/tl/CV.md)。分别判断 L0C → UB 和 UB → L1 的可用性，核对双 AIV 分区、布局转换、容量、同步和精度。用 `tl routes` 清点源码端点，MIX 实板运行再核对生成代码、分块及各流水。不要从单个流水占比或 GM 流量倒推直通。用 `tl bridge` 比较一条路径改经 GM 时的影响，区分该对照和整个调优过程的降幅。
 - 识别到缩放的 QKᵀ、末轴 Softmax 和 PV 时，核对[单头 FlashAttention 合同](../../../ascend950_agent/tl/Attention.md)。检查两次 L0C → UB、一次 UB → L1、在线最大值变化、分母和旧输出重标定。记录 FP16 权重舍入与 FP64 对照的误差，区分计划流量、生成代码和计数器。保留并披露未解释的小额读写。当前 `tl bridge` 只适用于 MatMul + ReLU 系列。
 - 使用 `tl replay` 复核每轮，`tl compare` 对照多个种子。只有验收记录齐全时才交付 solution.py 和 test_solution.py。分别报告独立计时、配对降幅、保留版本和按配对中位数领先的版本。跨轮冲突必须指出。区分 NPU 图回放、ACL 事件和框架端到端口径。
+- 需要判断极限时，按[联合复核说明](../../../ascend950_agent/tl/Frontier.md)检查 `frontier/report.md`。用 `tl frontier <运行目录...> --verify <分析目录>` 复算。以 `effects` 的单项配对区间核对收益。MIX 每个采集点含首次最多四次，保留每次异常。流水重叠范围只在同一子块窗口假设下成立，未覆盖时长不能归为同步等待。
+- `SEARCH_ONLY` 只支持本轮候选稳定收敛。已有独立物理依据时复制 `limits.json`，只填各轮 `resources`，使用 `tl frontier <运行目录...> --limits <副本> --out <新目录>`。不得用反推的 `required_us`、逻辑流量或微基准补写物理下界。核对所有运行的下界依据后再解释 `NEAR_BOUND`。
+- 需要验证小幅收益时新开 `tl run --fine`，保持初筛 2%，预留至少两轮确认。确认阶段换版后，要求新配对对各旧版的降幅区间下限均超过 0.5%。单头注意力可配合 `--repeat-seed` 和 `--follow-up`，满足条件时追加行修正系数对照，最多 24 个候选。用 `tl select` 复核 `selection/report.md`，只有 `ADOPT` 才建议采用后续版本。`KEEP` 或 `REVIEW` 时保留原版。
 - 对支持生成的同形 FP32 逐元素图，按[逐元素实板说明](../../../ascend950_agent/offline/README.md#逐元素实板实验和回放)在已授权且空闲的健康设备运行 `offline.board`。完成后用同一 Golden 和规格加 `--replay` 核对。检查时间顺序漂移，复测时使用新目录并保留前次结论。单次采集只用于诊断。
 
 - 不使用设备时优先读[离线说明](../../../ascend950_agent/offline/README.md)。对静态张量表达式和输入规格，运行 `python -X utf8 -m ascend950_agent.offline plan <Golden.py> --spec <规格.json> --out <新目录>`。已安装可信 CANNBot 时先 doctor，再加 --cannbot 检查配槽。支持生成的图可以加 --check-host。已有目录用 --verify。缺少硬件预算时保留缺项，不将示例场景视为设备事实。

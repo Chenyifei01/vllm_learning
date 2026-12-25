@@ -184,6 +184,8 @@ def report(design, result, root):
              judge["advice"], "", "计时为预热后的 NPU 图回放，每批 32 次启动，不含 Python 编译、主机拷贝和采集开销。",
              "在每轮确认前冻结版本、顺序与输入。区间按预设最大轮数及本轮候选数校正。", "",
              "|确认轮|基线|批次|独立中位数 μs|判断|", "|---|---|---:|---:|---|"]
+    if "min_gain" in result["case"]["context"]:
+        lines.insert(5, f"初筛门槛为 2%，独立确认换版门槛为 {result['case']['context']['min_gain']:.1%}。")
     for rank, r in enumerate(result["rounds"], 1):
         lines.append(f"|{rank}|v{r['version']}|{r['batches']}|{r['median_us']:.4f}|{r['action']}|")
     lines += ["", "## 最后一轮配对实验", "",
@@ -247,7 +249,9 @@ def report(design, result, root):
     for k in sorted(sampled):
         d = read_case(root / f"profile-v{k}/diagnosis.json")
         lines.append(f"- v{k} 的 msOpProf Task Duration 为 {d['basic']['task_duration_us']:.4f} μs，仅用于诊断。")
-        if d.get("first_attempt"):
+        if d.get("prior_attempts"):
+            lines.append(f"- 已保留前 {len(d['prior_attempts'])} 次异常记录，采用首次通过校验的补采。")
+        elif d.get("first_attempt"):
             lines.append("- 首次计数异常，已保留原始记录。此处使用一次独立补采。")
         if d["issue"]:
             lines.append("- " + d["issue"])
@@ -307,6 +311,8 @@ def _attention_report(design, index, checks):
     for v in design["variants"]:
         k = v["id"]
         exp = "vexpdif" if v["fused"] else "vsub + vexp"
+        if v.get("alpha_fused"):
+            exp += "，含行修正"
         norm = "乘倒数" if v["reciprocal"] else "除法"
         lines.append(f"|[v{k}](v{k}.py)|{v['tile']}×{v['width']}|{v['blocks']}|{v['stages']}|{exp}|{norm}|"
                      f"{v['ub_bytes']}|{v['l1_bytes']}|{v['l0c_bytes']}|{checks[str(k)]['status']}|")
@@ -324,17 +330,23 @@ def _attention_report(design, index, checks):
     return lines
 
 
-def deliver(root, design, result):
+def solution_files(design, result):
+    """Canonical bytes shared by individual and cross-run deliveries."""
     choice = result["version"]
     ctx = result["case"]["context"]
+    return {"solution.py": _wrapper(design, choice, ctx["backend"]).encode(),
+            "test_solution.py": _test(design).encode()}
+
+
+def deliver(root, design, result):
     name = "selected" if result["complete"] else "candidate"
     dest = root / name
-    sources = {"solution.py": _wrapper(design, choice, ctx["backend"]), "test_solution.py": _test(design)}
-    for filename, text in sources.items():
-        compile(text, filename, "exec")
+    sources = solution_files(design, result)
+    for filename, data in sources.items():
+        compile(data, filename, "exec")
     dest.mkdir()
-    for filename, text in sources.items():
-        (dest / filename).write_bytes(text.encode())
+    for filename, data in sources.items():
+        (dest / filename).write_bytes(data)
     save(root / "case.json", result["case"])
     save(root / "judge.json", result["judge"])
     (root / "report.md").write_text(report(design, result, root), encoding="utf-8")
@@ -353,9 +365,7 @@ def verify_export(root, design, result):
     require(read_case(root / "verified.json") == dict(version=index, directory=name,
                                                        context_id=result["judge"]["context_id"]),
             "交付标识与判断不一致")
-    require((root / name / "solution.py").read_bytes() ==
-            _wrapper(design, index, result["case"]["context"]["backend"]).encode()
-            and (root / name / "test_solution.py").read_bytes() == _test(design).encode()
+    require(all((root / name / key).read_bytes() == data for key, data in solution_files(design, result).items())
             and smoke_passed(root, design)
             and (root / "report.md").read_text(encoding="utf-8") == report(design, result, root)
             and read_case(root / "case.json") == result["case"]

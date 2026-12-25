@@ -2,6 +2,7 @@
 from ..evaluator import require
 from ..judge import read_case
 from .export import verify_export
+from .limits import require_new_measurements
 from .plan import signature
 from .replay import replay
 
@@ -15,20 +16,27 @@ def fastest(result):
     return min(ratios, key=ratios.get)
 
 
-def compare(roots):
-    require(len(roots) >= 2, "至少提供两次独立运行")
-    rows, experiments, fingerprints = [], set(), set()
+def checked_runs(roots):
+    """Verify each export once before using it for comparison or further analysis."""
+    records = []
     for root in roots:
         design, result = replay(root)
         verify_export(root, design, result)
+        records.append((root, design, result))
+    return records
+
+
+def comparison(records):
+    require(len(records) >= 2, "至少提供两次独立运行")
+    rows, experiments, fingerprints = [], set(), set()
+    for root, design, result in records:
         ctx = result["case"]["context"]
         fixed = {k: ctx[k] for k in ("device", "frequency", "cache", "scope", "repeats", "warmup")}
+        fixed["min_gain"] = ctx.get("min_gain", 0.02)
         checks = read_case(root / "checks.json")
         builds = {k: v.get("build") for k, v in checks["entries"].items()}
         fingerprints.add(signature([design, fixed, checks["meta"], builds]))
-        record = signature(result["case"]["timing"])
-        require(record not in experiments, "同一份计时不能重复计入")
-        experiments.add(record)
+        require_new_measurements(result["case"], experiments)
         rows.append(dict(seed=ctx["seed"], version=result["version"], best_paired=fastest(result),
                          median_us=result["judge"]["timing_us"]["median"],
                          action=result["judge"]["search_action"], complete=result["complete"]))
@@ -47,3 +55,8 @@ def compare(roots):
         note = "给定候选集合内选择一致，未建立物理极限。"
     return dict(runs=rows, same_version=same, median_spread=spread, stable=stable,
                 distinct_seeds=len({row["seed"] for row in rows}), advice=note)
+
+
+def compare(roots):
+    require(len(roots) >= 2, "至少提供两次独立运行")
+    return comparison(checked_runs(roots))

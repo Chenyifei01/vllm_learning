@@ -5,7 +5,7 @@ from . import attention_contract
 from .routes import inspect_routes
 
 
-def _softmax(width, scale, fused):
+def _softmax(width, scale, fused, alpha_fused=False):
     """One running maximum and denominator per local row, before the FP16 cast."""
     read = ""
     numer = ""
@@ -20,6 +20,7 @@ def _softmax(width, scale, fused):
                             S.vsts(probs[r, {j * 64}], y{j}, mask, "PK_B32")'''
     peak = "x0" if width == 64 else "S.vmax(x0, x1, mask)"
     mass = "p0" if width == 64 else "S.vadd(p0, p1, mask)"
+    alpha = "S.vexpdif(old, maximum, mask)" if alpha_fused else "S.vexp(S.vsub(old, maximum, mask), mask)"
     return f'''                    with T.SimdVF():
                         mask = S.pset(32)
                         one = S.pset(32, "PAT_VL1")
@@ -28,7 +29,7 @@ def _softmax(width, scale, fused):
                             prev = S.vld(sums[r], "BRC_B32"){read}
                             top = S.vdupv(S.vcmax({peak}, mask), mask)
                             maximum = S.vmax(top, old, mask)
-                            alpha = S.vexp(S.vsub(old, maximum, mask), mask){numer}
+                            alpha = {alpha}{numer}
                             total = S.vcadd({mass}, mask)
                             denom = S.vadd(S.vmul(prev, alpha, mask), total, mask)
                             S.vsts(maxima[r], maximum, one, "ONEPT_B32")
@@ -99,7 +100,7 @@ def build():
                     T.copy(K[start:start + {width}, :], k_l1)
                     T.gemm(q_l1, k_l1, qk, transpose_B=True, clear_accum=True)
                     T.dual_copy(qk, scores)
-{_softmax(width, scale, v["fused"])}
+{_softmax(width, scale, v["fused"], v.get("alpha_fused", False))}
                     T.dual_copy(probs, p_l1)
                     T.copy(V[start:start + {width}, :], v_l1, transpose=True)
                     T.gemm(p_l1, v_l1, pv, transpose_B=True, clear_accum=True)
@@ -125,7 +126,7 @@ def build():
 '''
 
 
-def _candidate(spec, index, width, depth, fused, reciprocal):
+def _candidate(spec, index, width, depth, fused, reciprocal, alpha_fused=False):
     m, n, target = spec["m"], spec["n"], spec["target"]
     rows = m // 128
     if n // width < depth:
@@ -143,6 +144,8 @@ def _candidate(spec, index, width, depth, fused, reciprocal):
              gm_to_l1_bytes=2 * 128 * (m + 2 * rows * n), gm_to_ub_bytes=0,
              l0c_to_ub_bytes=4 * m * (n + 128 * (n // width)), ub_to_l1_bytes=2 * m * n,
              ub_to_gm_bytes=4 * m * 128)
+    if spec.get("experiment") == "attention_alpha":
+        v["alpha_fused"] = alpha_fused
     v["source"] = _emit(v, m, n, spec["scale"])
     v["routes"] = inspect_routes(v["source"])
     c = v["routes"]["counts"]
@@ -184,4 +187,11 @@ def refine(design, profile, winner):
             continue
         extra.append(_candidate(design, len(current) + len(extra), v["width"], v["stages"],
                                 winner is None or v["fused"], winner is not None))
+    if winner is not None and design.get("experiment") == "attention_alpha":
+        # Pair both normalization choices with their original score-fused versions.
+        for v in current + extra:
+            if v["fused"]:
+                extra.append(_candidate(design, len(current) + len(extra), v["width"], v["stages"],
+                                        True, v["reciprocal"], True))
+    require(len(current) + len(extra) <= 24, "注意力候选数量超过搜索预算")
     return extra

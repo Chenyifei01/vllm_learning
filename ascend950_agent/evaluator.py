@@ -254,6 +254,7 @@ def evaluate(case, *, gap=0.05, min_gain=0.02, alpha=0.05):
     """One exact deployment scenario. The input is a scoped evidence declaration."""
     require(0 < gap < 1 and 0 < min_gain < 1 and 0 < alpha < 1, "检查阈值范围")
     ctx = case["context"]
+    require(ctx.get("min_gain", min_gain) == min_gain, "换版门槛与冻结场景不符，请检查 min_gain")
     require(valid_text(case["id"]) and case["origin"] in ("demo", "board"), "检查用例名和来源")
     require(ctx["soc"] in {"Ascend950PR", "Ascend950DT"}, "需明确指定 Ascend950PR 或 Ascend950DT")
     require(ctx["mode"] in MODES, "不支持的执行模式")

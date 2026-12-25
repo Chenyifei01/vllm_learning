@@ -50,11 +50,13 @@ class RuntimeTests(unittest.TestCase):
         cmd = ["tl", "run", "source", "--spec", "spec", "--out", str(root), "--device", "test",
                "--frequency", "default", "--repeat-seed", "42"]
         with patch("sys.argv", cmd), patch("ascend950_agent.tl.__main__.run_once") as run, \
-                patch("ascend950_agent.tl.__main__.compare", return_value={"advice": "done"}):
+                patch("ascend950_agent.tl.frontier.analyze", return_value={
+                    "comparison": {"advice": "done"}, "decision": "SEARCH_ONLY", "advice": "done"}) as assess:
             main()
         self.assertEqual([c.args[0].seed for c in run.call_args_list], [950, 42])
         self.assertEqual([c.args[0].out.name for c in run.call_args_list], ["seed-950", "seed-42"])
         self.assertTrue((root / "comparison.json").exists())
+        assess.assert_called_once_with([root / "seed-950", root / "seed-42"], out=root / "frontier")
 
     def test_conflicting_winner_or_cross_run_shift_prevents_stable_selection(self):
         ctx = dict(device="test", frequency="default", cache="warm", scope="graph", repeats=32, warmup=3)

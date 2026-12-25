@@ -1,7 +1,8 @@
 """Profile-guided queue, exploratory pairs, then fresh randomized confirmation."""
+import math
 from statistics import median
 
-from ..evaluator import ORDERED_PROTOCOL, context_id, evaluate, require
+from ..evaluator import ORDERED_PROTOCOL, context_id, evaluate, median_interval, require
 from ..rmsnorm.policy import ordered_baselines, schedule, split
 from .plan import signature, tolerances
 
@@ -19,7 +20,7 @@ def direction(a, b):
         changes.append("pipeline")
     if any(a.get(k) != b.get(k) for k in ("mode", "threads", "normalize", "reuse")):
         changes.append("algorithm")
-    for key in ("fused", "reciprocal"):
+    for key in ("fused", "reciprocal", "alpha_fused"):
         if a.get(key) != b.get(key):
             changes.append("algorithm")
     return changes[0] if len(changes) == 1 else "control"
@@ -63,7 +64,25 @@ def screen(ids, read, seed):
     return base, steps
 
 
+def promotion_checks(rounds, base, pairs, alpha, min_gain):
+    """Re-test a fine promotion in its new holdout, with the old version as denominator."""
+    if min_gain != 0.005:
+        return []
+    previous = {r["version"] for r in rounds if r["action"] == "VALIDATE_CANDIDATE"}
+    checks = []
+    for i in sorted(previous - {base}):
+        stats = median_interval([1 - new / old for new, old in pairs[i]], alpha)
+        ci = stats["interval"]
+        passed = bool(ci and ci[0] > min_gain and not math.isclose(ci[0], min_gain, abs_tol=1e-12))
+        checks.append(dict(previous=i, reduction=stats["median"], interval=ci, passed=passed))
+    return checks
+
+
 def confirmation(design, settings, meta, checks, read):
+    # Keep the pilot and screen at 2%. Only fresh holdout data can promote
+    # a sub-2% challenger in a fine search.
+    min_gain = settings.get("min_gain", 0.02)
+    require(min_gain in (0.005, 0.02), "确认换版门槛只支持 0.5% 或 2%")
     ids = [i for i in settings["order"] if checks[str(i)]["status"] == "pass"]
     seed, batches, limit = settings["seed"], settings["batches"], settings["rounds"]
     base, steps = screen(ids, read, seed)
@@ -83,6 +102,8 @@ def confirmation(design, settings, meta, checks, read):
                    device=settings["device"], frequency=settings["frequency"], cache="warm", seed=seed,
                    scope="torch_npu_graph_event", repeats=REPEATS, warmup=WARMUP, round=j,
                    baseline_protocol=ORDERED_PROTOCOL, order_sha256=signature(order), atol=atol, rtol=rtol)
+        if "min_gain" in settings:
+            ctx["min_gain"] = min_gain
         tensors = [dict(t) for t in design["tensors"]]
         if design["kind"] == "rmsnorm":
             tensors[1]["passes"] = v["blocks"]
@@ -102,11 +123,14 @@ def confirmation(design, settings, meta, checks, read):
         trials = [dict(base=build[base], build=build[i], correct=True, context_id=key,
                        direction=direction(v, variants[i]), pairs_us=pairs[i], record=path) for i in others]
         pending = ["存在未通过编译或精度的候选，检查诊断记录"] if len(ids) != len(variants) else []
+        promotions = promotion_checks(rounds, base, pairs, alpha, min_gain)
+        failed = [p["previous"] for p in promotions if not p["passed"]]
+        pending.extend(f"v{base} 相对 v{i} 的独立降幅下界未超过 {min_gain:.1%}" for i in failed)
         case = dict(frozen, verification=dict(context_id=key, passed=True, record="checks.json"),
                     timing=dict(context_id=key, samples_us=alone, ordered_baselines_us=ordered,
                                 holdout=True, independent=True, record=path),
                     search=dict(paired_holdout=True, trials=trials, pending=pending))
-        result = evaluate(case, alpha=alpha)
+        result = evaluate(case, min_gain=min_gain, alpha=alpha)
         action = result["search_action"]
         rounds.append(dict(version=base, batches=batches, action=action, median_us=result["timing_us"]["median"]))
         if j + 1 == limit:
@@ -115,7 +139,7 @@ def confirmation(design, settings, meta, checks, read):
             index = max((i for i, t in enumerate(result["trials"]) if t["decision"] == "BETTER"),
                         key=lambda i: result["trials"][i]["gain"]["median"])
             base = others[index]
-        elif action == "REMEASURE" and batches < 128:
+        elif (action == "REMEASURE" or (action == "CONTINUE" and failed)) and batches < 128:
             batches = min(128, batches * 2)
         else:
             break

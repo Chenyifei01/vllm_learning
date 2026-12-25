@@ -6,7 +6,9 @@
 python -B -m ascend950_agent.tl plan ascend950_agent/examples/offline/softmax.py --spec ascend950_agent/examples/offline/softmax.json --out ascend950_agent/runs/first-tilelang
 ```
 
-主机可运行 plan、debug、replay 和 compare。实板运行 doctor 与 run。用 `--repeat-seed` 追加独立输入和跨轮检查。详细契约和每轮输出见[开发说明](tl/README.md)。
+实板先运行 `doctor`，再用 `run --repeat-seed` 追加独立输入和跨轮检查。主机可运行 `plan`、`debug`、`replay`、`compare`、`frontier` 和 `select`。详细契约和每轮输出见[开发说明](tl/README.md)。
+
+**[TileLang 性能极限复核](tl/Frontier.md)**　从实验目录的 `frontier/report.md` 查看配对收益、跨种子稳定性和 MIX 流水重叠范围。`SEARCH_ONLY` 仅说明本轮候选已稳定收敛。可另附经复核的物理下界，用 `frontier --limits` 检查剩余时延降幅上限能否收窄到 5%。要继续验证小幅收益，可在新实验中启用 `run --fine`。[单头注意力](tl/Attention.md)还可用 `--follow-up` 按证据追加一轮对照。
 
 给定一个算子、一组输入和一块特定配置的 950，Agent 要回答两个独立问题。
 
