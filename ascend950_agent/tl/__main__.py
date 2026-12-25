@@ -104,7 +104,7 @@ def main():
     target.add_argument("--out", type=Path, help="新建选型报告目录")
     target.add_argument("--verify", type=Path, help="复核已保存的选型依据")
     debug = sub.add_parser("debug")
-    debug.add_argument("log", type=Path)
+    debug.add_argument("log", type=Path, help="日志文件，或 MIX 补采仍失败的实验目录")
     debug.add_argument("--stage", default="auto")
     args = p.parse_args()
     fresh = args.mode == "run" and not args.out.exists()
@@ -130,10 +130,15 @@ def main():
                                     evidence=read_case(args.limits) if args.limits else None)
             print(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False))
         elif args.mode == "debug":
-            with args.log.open("rb") as f:
-                first = f.read(131072)
-                f.seek(max(f.tell(), args.log.stat().st_size - 131072))
-                info = diagnose(args.stage, (first + f.read(131072)).decode("utf-8", errors="replace"))
+            if args.log.is_dir():
+                from .capture_failure import explain
+                require(args.stage == "auto", "目录诊断自动识别采集阶段，请移除 --stage")
+                info = explain(args.log)
+            else:
+                with args.log.open("rb") as f:
+                    first = f.read(131072)
+                    f.seek(max(f.tell(), args.log.stat().st_size - 131072))
+                    info = diagnose(args.stage, (first + f.read(131072)).decode("utf-8", errors="replace"))
             print(json.dumps(info, ensure_ascii=False, indent=2))
         elif args.mode == "doctor":
             chip = pipeline.probe()

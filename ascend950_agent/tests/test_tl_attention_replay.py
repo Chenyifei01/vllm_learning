@@ -39,7 +39,7 @@ def _online(q, k, v, width, scale):
     return (acc / mass).ravel()
 
 
-def _simulate(root, *, tail=False, legacy=False):
+def _simulate(root, *, tail=False, legacy=False, fail_capture=None):
     example = Path(__file__).resolve().parents[1] / "examples" / "offline" / "attention.py"
     spec = read_case(example.with_suffix(".json"))
     m, aic = (384, 2) if tail else (256, 1)
@@ -107,6 +107,11 @@ def _simulate(root, *, tail=False, legacy=False):
             dest = Path(argv[argv.index("--output") + 1])
             variant = design["variants"][index]
             profile(dest, variant)
+            if config == fail_capture:
+                (root / f"{label}.log").write_text("private launch log", encoding="utf-8")
+                path = dest / "PipeUtilization.csv"
+                path.write_text(path.read_text(encoding="utf-8").replace("cube0,10,7,", "cube0,10,0,"),
+                                encoding="utf-8")
             if tail and variant["blocks"] == 2:
                 # N=384. Each query tile reads 224 KiB of Q/K/V and each AIV writes 32 KiB.
                 path = dest / "Memory.csv"

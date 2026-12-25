@@ -14,19 +14,24 @@ from .pto_routes import verify_mix
 from .softmax_contract import validate_row_check
 
 
-def replay(root):
-    def read(name):
-        return read_case(root / (name + ".json"))
-
-    cfg, settings = read("config"), read("settings")
+def frozen_run(root):
+    cfg = read_case(root / "config.json")
     design = frozen_plan(root, cfg["plan"])
     require(cfg.get("protocol", "pilot") in ("pilot", "tl950-v1", feedback.PROTOCOL), "未知实验版本")
     require((cfg.get("protocol") == feedback.PROTOCOL) == (design["kind"] in feedback.KINDS), "实验版本与算子不符")
-    require(read("plan") == design, "Golden、规格或设计不一致")
+    require(read_case(root / "plan.json") == design, "Golden、规格或设计不一致")
     require(type(cfg["seed"]) is int and 0 <= cfg["seed"] < 2**32 and
             type(cfg["batches"]) is int and 20 <= cfg["batches"] <= 128 and
             type(cfg["rounds"]) is int and 1 <= cfg["rounds"] <= 3 and
             valid_text(cfg["device"]) and valid_text(cfg["frequency"]), "冻结参数不合法")
+    return cfg, design
+
+
+def _measurements(root, cfg, design):
+    def read(name):
+        return read_case(root / (name + ".json"))
+
+    settings = read("settings")
     design, expected_settings, pilot, pilot_checks = feedback.reconstruct(root, design, cfg, diagnostic)
     variants = design["variants"]
     order = expected_settings["order"]
@@ -119,12 +124,64 @@ def replay(root):
     last = read(f"confirm-{len(result['rounds']) - 1}")["rows"][-1][0]
     require(final["last"] == entries[str(last)]["checks"][0] and final["version"] == winner
             and final["result"] == entries[str(winner)]["checks"][1], "最终复验发生变化")
-    for i in {0, pilot, winner}:
-        launch = read(f"launch-v{i}")
-        entry = entries[str(i)]
-        require(launch == dict(meta=meta, entry=dict(entry, checks=entry["checks"][:1])),
-                "采集构建、输入或精度与计时环境不一致")
-        sample = diagnostic(design, root, i)
-        require(sample == read(f"profile-v{i}/diagnosis") and not (mixed and sample["issue"]),
+    return design, result, pilot, meta, entries
+
+
+def check_profile(root, design, i, meta, entries):
+    launch = read_case(root / f"launch-v{i}.json")
+    entry = entries[str(i)]
+    require(launch == dict(meta=meta, entry=dict(entry, checks=entry["checks"][:1])),
+            "采集构建、输入或精度与计时环境不一致")
+    sample = diagnostic(design, root, i)
+    require(sample == read_case(root / f"profile-v{i}/diagnosis.json"),
+            "采集 CSV 或诊断已变化或 MIX 信号异常")
+    return sample
+
+
+def replay(root):
+    cfg, design = frozen_run(root)
+    design, result, pilot, meta, entries = _measurements(root, cfg, design)
+    for i in {0, pilot, result["version"]}:
+        sample = check_profile(root, design, i, meta, entries)
+        require(not (design["kind"] in MIXED and sample["issue"]),
                 "采集 CSV 或诊断已变化或 MIX 信号异常")
     return design, result
+
+
+def failed_profile(root, index):
+    """Verify the completed prefix of a failed MIX run. Never return a timing verdict."""
+    cfg, design = frozen_run(root)
+    require(design["kind"] in MIXED and cfg["backend"] == "pto" and cfg["arch"] == 3510
+            and cfg["chip"].split("_")[0] == design["target"]["soc"]
+            and not (root / "verified.json").exists(), "需要尚未交付的 MIX 实验")
+    if (root / "settings.json").exists():
+        design, result, pilot, meta, entries = _measurements(root, cfg, design)
+        require(index == result["version"] and index not in {0, pilot}, "失败版本与最终待采集版本不符")
+        prior, phase = {0, pilot}, "final"
+    elif (root / feedback.EXPLORATION).exists():
+        initial = diagnostic(design, root, 0)
+        design, _, _, _ = feedback.reconstruct(root, design, cfg, diagnostic, exploratory=True)
+        pilot, checks = feedback.verify_exploration(root, cfg, design, initial)
+        require(index == pilot and index != 0, "失败版本与探索版本不符")
+        meta, entries = checks["meta"], checks["entries"]
+        prior, phase = {0}, "explore"
+    else:
+        require(index == 0, "首次采集须为基线")
+        launch = read_case(root / "launch-v0.json")
+        meta, entries = launch["meta"], {"0": launch["entry"]}
+        prior, phase = set(), "baseline"
+    for i in prior:
+        require(not check_profile(root, design, i, meta, entries)["issue"], "前置采集未通过")
+    entry, variant = entries[str(index)], design["variants"][index]
+    first = entry["checks"][0]
+    require(meta["runtime_soc"] == cfg["chip"] and meta["backend"] == "pto" and meta["arch"] == 3510
+            and all(meta[k] == design["target"][k] for k in ("aic", "aiv"))
+            and entry["status"] == "pass" and first["passed"] is True and first["guards"] is True
+            and first["dataset"]["seed"] == cfg["seed"] and first["checked"] == design["size"]
+            and first["mismatches"] == first["nonfinite"] == 0
+            and entry["artifact"]["source"] == variant["sha256"] == sha((root / f"v{index}.py").read_bytes())
+            and entry["build"] == signature([meta, entry["artifact"]]) + f"/v{index}",
+            "失败采集的设备、构建或精度不匹配")
+    data = check_profile(root, design, index, meta, entries)
+    require(data["issue"] and data["experiment"] is None, "末次采集未复现失败")
+    return design, phase, cfg["seed"]

@@ -60,10 +60,13 @@ python -B -m ascend950_agent.tl frontier "$r/seed-950" "$r/seed-2027" --verify "
 
 ```bash
 python -B -m ascend950_agent.tl debug "$r/seed-950/tune.log" --stage compile
+# MIX 在同一采集点连续 4 次未通过时，可用失败目录离线排查
+python -B -m ascend950_agent.tl debug "$r/seed-950"
 ```
 
 - [诊断](debug.py)只输出分类和检查步骤，原始日志留在本地。运行失败先看 `failure.json` 和对应日志。设备故障、越界或基线不正确终止实验。直接检测到尚未编译和启动时的特定选卡错误，最多重试两次。已采样时禁止自动丢弃后重跑。
 - 每个 MIX 采集点首次采集后最多补采三次。逐次保留异常记录，达到上限仍异常则停止。采集次数与 `--rounds` 控制的独立计时确认轮数分别计算。
+- [失败目录诊断](capture_failure.py)从 Golden 和规格恢复基线、探索或最终候选，按固定路径重读四份 CSV 采集并核对诊断摘要。双种子外层目录只有一个失败种子时可自动定位。结果中的 `ZERO_TIME` 标出零耗时字段，`GM_TO_L1` 提示核对搬运计数，`UNCONFIRMED_PAIR` 表示额外配对读写缺少相邻采集确认。例如第 1 次和第 4 次分块相同，中间出现异常，仍不能配对。诊断命令成功仅说明重现了失败，`action` 仍为 `stop`。命令不会运行内核、补采或导出版本。
 - 已识别的非基线 UB、流水、降级编译失败可隔离，保留诊断并试其他版本。向量算子按 `2e-6 + 1e-5 × abs(reference)` 逐点检查。MatMul + ReLU 使用[可精确累加的输入和随机 FP16 交付测试](CV.md)。[注意力](Attention.md)按 FP16 中间权重单独设置容差。`checks.json` 记录首错坐标、最大误差和非有限数。精度失败不能进入计时。数据保护区和只读输入复查不能代替专门的内存检查。
 - [回放](replay.py)无需 NPU。它重新生成代码与输入，核对源码、生成产物摘要、采集 CSV、全量验证记录、计时顺序和样本摘要，重算筛选与留出决策。不会执行目录中的 Python。它无法鉴别伪造的原始记录。不同平台数学库若导致参考摘要不一致，应在原环境复核。
 - 可用 `python -m ascend950_agent.offline profile <profile-v0目录> <另一版本目录> --cannbot` 在本地交叉核对任务名和时长。日志、采集和构建元数据可能包含本机路径及版本信息，请保留在 runs 目录。

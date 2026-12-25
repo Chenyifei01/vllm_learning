@@ -181,6 +181,13 @@ def _collect_once(root, design, i):
     return report
 
 
+def failed_captures(root, design, i):
+    """Read only the expected capture paths, never paths from a failure manifest."""
+    folders = [*_archives(design, root, i), root / f"profile-v{i}"]
+    return {(folder / "diagnosis.json").relative_to(root).as_posix(): read_case(folder / "diagnosis.json")
+            for folder in folders}
+
+
 def collect_profile(root, design, i):
     label = f"profile-v{i}"
     archives = _archives(design, root, i)
@@ -198,8 +205,8 @@ def collect_profile(root, design, i):
         report = _collect_once(root, design, i)
     if design["kind"] in MIXED and report["issue"]:
         message = f"MIX 采集 {MIX_PROFILE_ATTEMPTS} 次仍有异常，请检查 {label}/diagnosis.json"
-        paths = [folder / "diagnosis.json" for folder in [*archives, root / label]]
-        attempts = [dict(record=p.relative_to(root).as_posix(), digest=signature(read_case(p))) for p in paths]
+        attempts = [dict(record=path, digest=signature(data))
+                    for path, data in failed_captures(root, design, i).items()]
         save(root / "failure.json", dict(diagnose(label, message), stage=label, attempts=attempts))
         raise ValueError(message)
     return report
