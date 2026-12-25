@@ -15,6 +15,8 @@ def _workload(design, result):
                 logical_gb_s=traffic["logical_bytes"] / (1000 * us),
                 plan_gb_s=traffic["plan_bytes"] / (1000 * us))
     if design["kind"] in MIXED:
+        if design.get("query_schedule"):
+            data["query_schedule"] = design["query_schedule"]
         data["routes"] = {k: v[k] for k in ("gm_to_l1_bytes", "gm_to_ub_bytes", "ub_to_gm_bytes",
                                              "l0c_to_ub_bytes", "ub_to_l1_bytes")}
         require(v["gm_to_l1_bytes"] + v["gm_to_ub_bytes"] == traffic["plan_read"]

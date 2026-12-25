@@ -13,7 +13,7 @@ from ..judge import read_case
 from ..offline.agent import sha
 from . import feedback
 from .debug import diagnose, mismatch
-from .plan import MIXED, dataset, load, save, signature, tolerances
+from .plan import MIXED, dataset, frozen_plan, save, signature, tolerances
 from .policy import REPEATS, WARMUP, confirmation
 from .pto_routes import verify_mix
 from .softmax_contract import properties
@@ -226,11 +226,12 @@ if __name__ == "__main__":
     else:
         folder = Path(sys.argv[1])
         config = read_case(folder / sys.argv[2])
-        plan = load(folder / "golden.txt", folder / "spec.json")
+        initial = read_case(folder / "config.json")
+        plan = frozen_plan(folder, initial["plan"])
         pilot = sys.argv[2] == feedback.EXPLORATION
         if plan["kind"] in feedback.KINDS and sys.argv[2] != "config.json":
             from .pipeline import diagnostic
-            plan, settings, _, _ = feedback.reconstruct(folder, plan, read_case(folder / "config.json"),
+            plan, settings, _, _ = feedback.reconstruct(folder, plan, initial,
                                                        diagnostic, exploratory=pilot)
             require(settings == config, "采集与追加候选不一致")
         require(signature(plan) == config["plan"], "输入已变化")

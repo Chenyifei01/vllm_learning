@@ -264,7 +264,8 @@ def report(design, result, root):
                          f"{m['aiv_vec_mean_us']:.4f} μs，{note}")
             if attention:
                 if m.get("residual_blocks"):
-                    lines.append(f"- 两次采集均在 AIC 分块 {m['residual_blocks']} 观察到各 128 B 配对读写。"
+                    size = m.get("residual_bytes_per_block", 128)
+                    lines.append(f"- 两次采集均在 AIC 分块 {m['residual_blocks']} 观察到各 {size} B 配对读写。"
                                  "来源未明，保留全量计数。PTO 中无对应显式写回，不能断言 GM 零写回。")
                 reads = f"为 {m['gm_to_ub_kb']:.2f} KB" if "gm_to_ub_kb" in m else "缺失"
                 writes = f"为 {m['ub_to_gm_kb']:.2f} KB" if "ub_to_gm_kb" in m else "缺失"

@@ -65,7 +65,10 @@ def launch(root, label, args):
 def _diagnostic(design, folder, i):
     v = design["variants"][i]
     if design["kind"] in MIXED:
-        profile = observe_mix(folder, v["blocks"], v["gm_to_l1_bytes"], attention=design["kind"] == "attention")
+        schedule = design.get("query_schedule")
+        tiles = schedule["tiles"] if schedule and v["blocks"] == schedule["blocks"] else None
+        profile = observe_mix(folder, v["blocks"], v["gm_to_l1_bytes"], attention=design["kind"] == "attention",
+                              query_tiles=tiles)
         if design["kind"] == "attention" and profile["experiment"]:
             hint = profile["experiment"]
             if hint["basis"].startswith("aiv_vec_") or hint["direction"] == "algorithm":
@@ -112,7 +115,6 @@ def _archives(design, root, i):
 def diagnostic(design, root, i):
     """Rebuild every retry from its own tables. Only adjacent clean residuals can match."""
     label = f"profile-v{i}"
-    residual_issue = "AIC 出现额外读写，需独立补采确认同一组分块的 128 B 配对读写。"
 
     def memory_digest(data):
         return next(h for name, h in data["csv"].items() if name.startswith("Memory"))
@@ -124,6 +126,8 @@ def diagnostic(design, root, i):
     for folder in [*ordered, root / label]:
         data = _diagnostic(design, folder, i)
         residual = data["metrics"].get("residual_blocks")
+        size = data["metrics"].get("residual_bytes_per_block", 128)
+        residual_issue = f"AIC 出现额外读写，需独立补采确认同一组分块的 {size} B 配对读写。"
         repeat = None
         if residual and previous and previous["issue"] == residual_issue:
             repeat = previous["metrics"]["residual_blocks"]
@@ -159,7 +163,9 @@ def _collect_once(root, design, i):
         config = "settings.json" if (root / "settings.json").exists() else feedback.EXPLORATION
     with tempfile.TemporaryDirectory() as temp:
         name = design["variants"][i]["symbol"] + "_kernel"
-        launch(root, label, ["msopprof", "--aic-metrics", METRICS, "--launch-count", "1",
+        # Warm the profiler's own replays separately from the graph holdout.
+        warmup = ["--warm-up=10"] if design.get("query_schedule") else []
+        launch(root, label, ["msopprof", "--aic-metrics", METRICS, *warmup, "--launch-count", "1",
                              "--kernel-name", name, "--output", temp, sys.executable, "-B", "-m",
                              "ascend950_agent.tl.runtime", str(root), config, str(i)])
         tables = list(Path(temp).rglob("OpBasicInfo*.csv"))

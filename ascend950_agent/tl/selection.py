@@ -11,7 +11,7 @@ from .plan import save, signature
 
 
 def _environment(record, count):
-    root, _, result = record
+    root, design, result = record
     config = read_case(root / "config.json")
     checks = read_case(root / "checks.json")
     builds = [checks["entries"][str(i)].get("build") for i in range(count)]
@@ -19,8 +19,12 @@ def _environment(record, count):
     # The plan, holdout ordering and retained kernel may change in the larger search.
     config.pop("plan", None)
     config.setdefault("min_gain", 0.02)
+    # Block count is a property of a particular candidate. A different
+    # partition requires REVIEW, and cannot count as an alpha-only win.
+    require(result["case"]["context"]["blocks"] == design["variants"][result["version"]]["blocks"],
+            "确认计时的分块数与保留版本不一致")
     context = {k: v for k, v in result["case"]["context"].items()
-               if k not in {"build", "round", "order_sha256"}}
+               if k not in {"build", "blocks", "round", "order_sha256"}}
     context.setdefault("min_gain", 0.02)
     return signature([config, context, checks["meta"], builds])
 

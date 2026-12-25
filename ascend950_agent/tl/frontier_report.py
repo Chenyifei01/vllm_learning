@@ -39,7 +39,8 @@ def _profiles(run):
                 "gm_to_l1_kb", "gm_to_ub_kb", "l0c_to_gm_kb", "ub_to_gm_kb") if k in metrics)
             lines.append(f"- v{p['version']} 的搬运读数为 {readings}。")
             if metrics.get("residual_blocks"):
-                lines.append(f"- v{p['version']} 的 AIC 分块 {metrics['residual_blocks']} 各出现 128 B 额外配对读写，来源未明。")
+                size = metrics.get("residual_bytes_per_block", 128)
+                lines.append(f"- v{p['version']} 的 AIC 分块 {metrics['residual_blocks']} 各出现 {size} B 额外配对读写，来源未明。")
             for role, d in p["windows"].items():
                 pair = " + ".join(d["pair"])
                 rows.append(f"|v{p['version']}|{role.upper()} × {d['rows']}|{', '.join(d['pipes'])}|"
@@ -99,6 +100,17 @@ def render(data):
         if "gemm_flops" in w:
             lines.append(f"每次乘加按两次运算，矩阵乘合计 {w['gemm_flops']:,} FLOP，"
                          f"折算为 {w['gemm_tflops']:.2f} TFLOP/s，未计向量操作。")
+        if "query_schedule" in w:
+            s = w["query_schedule"]
+            q, tail = divmod(s["tiles"], s["blocks"])
+            lines += ["", f"共 {s['tiles']} 个查询块。旧等分方案用 {s['uniform_blocks']} 个逻辑块，"
+                      f"每块处理 {s['tiles'] // s['uniform_blocks']} 轮。新方案用 {s['blocks']} 个逻辑块，"
+                      f"其中前 {s['blocks'] - tail} 个处理 {q} 轮，其余 {tail} 个处理 {q + 1} 轮。"
+                      "不同工作量会影响最长子块与均值之比。"]
+            peer = next((e for e in r["effects"] if e["single"] and e["changed"] == ["blocks"]), None)
+            if peer:
+                lines += ["", f"仅改变分核，对比 v{peer['version']}，保留版 v{r['version']} "
+                          f"的配对时延降幅为 {peer['reduction']:.3%}，区间为 {_interval(peer['interval'], '.3%')}。"]
         for p in r["promotions"]:
             status = "通过" if p["passed"] else "暂缓换版"
             lines += ["", f"精调复验{status}。相对原版 v{p['previous']} 的独立配对降幅为 "

@@ -8,7 +8,7 @@ from ..offline.agent import sha
 from . import feedback
 from .debug import diagnose
 from .pipeline import diagnostic
-from .plan import MIXED, dataset, load, signature, tolerances
+from .plan import MIXED, dataset, frozen_plan, signature, tolerances
 from .policy import confirmation
 from .pto_routes import verify_mix
 from .softmax_contract import validate_row_check
@@ -18,11 +18,11 @@ def replay(root):
     def read(name):
         return read_case(root / (name + ".json"))
 
-    design = load(root / "golden.txt", root / "spec.json")
     cfg, settings = read("config"), read("settings")
+    design = frozen_plan(root, cfg["plan"])
     require(cfg.get("protocol", "pilot") in ("pilot", "tl950-v1", feedback.PROTOCOL), "未知实验版本")
     require((cfg.get("protocol") == feedback.PROTOCOL) == (design["kind"] in feedback.KINDS), "实验版本与算子不符")
-    require(read("plan") == design and signature(design) == cfg["plan"], "Golden、规格或设计不一致")
+    require(read("plan") == design, "Golden、规格或设计不一致")
     require(type(cfg["seed"]) is int and 0 <= cfg["seed"] < 2**32 and
             type(cfg["batches"]) is int and 20 <= cfg["batches"] <= 128 and
             type(cfg["rounds"]) is int and 1 <= cfg["rounds"] <= 3 and

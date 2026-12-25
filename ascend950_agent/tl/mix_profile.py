@@ -44,8 +44,8 @@ def _values(rows, field, *, optional=False):
         raise ValueError(f"{field} 有缺失或非法读数") from error
 
 
-def _attention_residual(rows, planned_l1_bytes):
-    """Record only the paired 128 B residual pattern, without assigning a cause."""
+def _attention_residual(rows, planned_l1_bytes, increment=0.125):
+    """Check one exact paired increment against unaffected, equally loaded peers."""
     expected = planned_l1_bytes / len(rows) / 1024
     # Equal query partitions must have the same read count after removing
     # the paired increment. Use unaffected blocks in this very launch.
@@ -56,7 +56,7 @@ def _attention_residual(rows, planned_l1_bytes):
     for row in rows:
         read, write, l1, gm = (_values([row], k + "_datas(KB)")[0] for k in (
             "read_main_memory", "write_main_memory", "GM_to_L1", "L0C_to_GM"))
-        if (read != l1 or write != gm or gm not in (0, 0.125)
+        if (read != l1 or write != gm or gm not in (0, increment)
                 or l1 != base + gm):
             return []
         if gm:
@@ -64,7 +64,36 @@ def _attention_residual(rows, planned_l1_bytes):
     return sorted(blocks)
 
 
-def _memory(groups, metrics, warnings, planned_l1_bytes, attention):
+def _attention_partitions(rows, planned_l1_bytes, query_tiles, metrics):
+    """Validate the cyclic assignment by block ID, independently of CSV row order."""
+    blocks = len(rows)
+    if type(query_tiles) is not int or query_tiles < blocks or planned_l1_bytes % query_tiles:
+        raise ValueError("查询块数必须覆盖全部工作块，计划读取字节须能按查询块等分")
+    # slot = blocks - 1 - bx, so the last partial wave uses the highest IDs.
+    loads = [(query_tiles + block) // blocks for block in range(blocks)]
+    metrics["query_tiles_by_block"] = loads
+    per_tile = planned_l1_bytes // query_tiles
+    by_load = {}
+    # Some exports omit both main-memory columns. Whenever present, check
+    # every row, including groups with no L0C writes.
+    reads = _values(rows, "read_main_memory_datas(KB)", optional=True)
+    writes = _values(rows, "write_main_memory_datas(KB)", optional=True)
+    l1 = _values(rows, "GM_to_L1_datas(KB)")
+    gm = _values(rows, "L0C_to_GM_datas(KB)")
+    for i, row in enumerate(rows):
+        block = int(row["block_id"])
+        count = loads[block]
+        if (reads and reads[i] != l1[i]) or (writes and writes[i] != gm[i]):
+            raise ValueError(f"AIC 分块 {block} 的主存与搬运读写计数不一致")
+        expected = per_tile * count / 1024
+        if not expected <= l1[i] - gm[i] <= expected * 1.02:
+            raise ValueError(f"AIC 分块 {block} 的 GM 到 L1 计数异常（{count} 个查询块，"
+                             f"实测 {l1[i]:g} KB，计划 {expected:g} KiB）")
+        by_load.setdefault(count, []).append(row)
+    return [(group, per_tile * count * len(group)) for count, group in by_load.items()]
+
+
+def _memory(groups, metrics, warnings, planned_l1_bytes, attention, query_tiles):
     for role, paths in _TRANSFERS.items():
         for direction in paths:
             values = _values(groups[role], direction + "_datas(KB)",
@@ -78,12 +107,29 @@ def _memory(groups, metrics, warnings, planned_l1_bytes, attention):
     kb = metrics["gm_to_l1_kb"]
     if not planned_l1_bytes / 2 <= kb * 1024 <= planned_l1_bytes * 2:
         raise ValueError(f"GM 到 L1 计数异常（实测 {kb:g} KB，计划 {planned_l1_bytes / 1024:g} KiB）")
+    partitions = [(groups["aic"], planned_l1_bytes)]
+    if query_tiles is not None:
+        partitions = _attention_partitions(groups["aic"], planned_l1_bytes, query_tiles, metrics)
     if metrics["l0c_to_gm_kb"] > 0:
-        residual = _attention_residual(groups["aic"], planned_l1_bytes) if attention else []
-        if not residual:
-            raise ValueError("检测到 L0C 到 GM 写回，与该内核的片上交接设计不符")
-        metrics["residual_blocks"] = residual
-        warnings.append("部分 AIC 各有 128 B 配对读写，来源未明。保留原始计数，不能据此断言 GM 零写回。")
+        residual = []
+        # The varying outer loop can exhibit a second, distinct 256 B
+        # read/write pair. Never mix sizes or apply this to legacy workloads.
+        writes = set(_values(groups["aic"], "L0C_to_GM_datas(KB)")) - {0}
+        uneven = query_tiles is not None and query_tiles % len(groups["aic"]) != 0
+        increment = 0.25 if uneven and writes == {0.25} else 0.125
+        for rows, planned in partitions:
+            if not any(_values(rows, "L0C_to_GM_datas(KB)")):
+                continue
+            # Only compare a residual against unaffected peers with the same load.
+            paired = _attention_residual(rows, planned, increment) if attention else []
+            if not paired:
+                raise ValueError("检测到 L0C 到 GM 写回，与该内核的片上交接设计不符")
+            residual.extend(paired)
+        metrics["residual_blocks"] = sorted(residual)
+        size = int(increment * 1024)
+        if uneven:
+            metrics["residual_bytes_per_block"] = size
+        warnings.append(f"部分 AIC 各有 {size} B 配对读写，来源未明。保留原始计数，不能据此断言 GM 零写回。")
 
 
 def _pipelines(groups, metrics, warnings):
@@ -130,7 +176,7 @@ def _experiment(metrics):
                 falsifier="若预期现象未出现或精度合格后独立配对计时无收益，撤销该假设。")
 
 
-def observe_mix(folder, blocks, planned_l1_bytes, *, attention=False):
+def observe_mix(folder, blocks, planned_l1_bytes, *, attention=False, query_tiles=None):
     """Gate feedback on complete role coverage and plausible per-launch counters."""
     basic, metrics, warnings = {}, {}, []
     experiment = issue = None
@@ -143,6 +189,8 @@ def observe_mix(folder, blocks, planned_l1_bytes, *, attention=False):
             raise ValueError("MIX 任务类型或 Block Dim、Mix Block Dim 与计划不符")
         if type(planned_l1_bytes) is not int or planned_l1_bytes <= 0:
             raise ValueError("计划 GM 到 L1 的字节数须为正整数")
+        if query_tiles is not None and not attention:
+            raise ValueError("仅注意力内核支持按查询块校验搬运量")
         if "task_duration_us" not in basic:
             raise ValueError("缺少有效的 Task Duration(us)")
         metrics["task_duration_us"] = basic["task_duration_us"]
@@ -152,7 +200,7 @@ def observe_mix(folder, blocks, planned_l1_bytes, *, attention=False):
             if table not in files:
                 raise ValueError(f"缺少 {table}.csv")
             groups[table] = _groups(files[table], blocks)
-        _memory(groups["Memory"], metrics, warnings, planned_l1_bytes, attention)
+        _memory(groups["Memory"], metrics, warnings, planned_l1_bytes, attention, query_tiles)
         _pipelines(groups["PipeUtilization"], metrics, warnings)
         for role, rows in groups["L2Cache"].items():
             for access in ("read", "write"):

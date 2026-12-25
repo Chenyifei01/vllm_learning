@@ -1,4 +1,4 @@
-"""python -m ascend950_agent.tl {plan,doctor,run,replay,compare,frontier,select,debug}"""
+"""python -m ascend950_agent.tl {plan,sweep,doctor,run,replay,compare,frontier,select,debug}"""
 import argparse
 import json
 from pathlib import Path
@@ -72,6 +72,13 @@ def main():
     cmd.add_argument("--fine", action="store_true", help="保持 2%% 初筛，独立确认时使用 0.5%% 换版门槛")
     cmd.add_argument("--batches", type=int, default=40)
     cmd.add_argument("--rounds", type=int, default=2)
+    batch = sub.add_parser("sweep", help="离线检查多个注意力查询长度的分核并导出规格")
+    batch.add_argument("source", type=Path)
+    batch.add_argument("--spec", required=True, type=Path)
+    batch.add_argument("--query-rows", type=int, nargs="+", required=True)
+    destination = batch.add_mutually_exclusive_group(required=True)
+    destination.add_argument("--out", type=Path)
+    destination.add_argument("--verify", type=Path)
     sub.add_parser("doctor")
     sub.add_parser("routes", help="静态分析 TileLang 搬运端点，不执行输入代码").add_argument("source", type=Path)
     bridge = sub.add_parser("bridge", help="分别测量 C→V 和 V→C 的直通与 GM 中转差异")
@@ -134,6 +141,10 @@ def main():
             meta = environment()
             require(meta["runtime_soc"] == chip, "运行时设备与 asys 不符")
             print(json.dumps(dict(meta, arch=3510), ensure_ascii=False, indent=2))
+        elif args.mode == "sweep":
+            from .sweep import analyze
+            report = analyze(args.source, args.spec, args.query_rows, out=args.out, verify=args.verify)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
         elif args.mode == "plan":
             design = load(args.source, args.spec)
             write(args.out, design)

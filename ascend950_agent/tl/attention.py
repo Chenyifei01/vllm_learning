@@ -5,6 +5,21 @@ from . import attention_contract
 from .routes import inspect_routes
 
 
+MAX_VARIANTS = 32
+
+
+def _partition(tiles, aic):
+    """Preserve a uniform schedule if it already minimizes the longest block."""
+    blocks = min(tiles, aic)
+    uniform = max(b for b in range(1, blocks + 1) if tiles % b == 0)
+    rounds = (tiles + blocks - 1) // blocks
+    if tiles // uniform == rounds:
+        return uniform, None
+    # Use one shared loop trip count for Cube and both Vector sub-blocks.
+    return blocks, dict(tiles=tiles, blocks=blocks, uniform_blocks=uniform,
+                        tiles_by_block=[(tiles + bx) // blocks for bx in range(blocks)])
+
+
 def _softmax(width, scale, fused, alpha_fused=False):
     """One running maximum and denominator per local row, before the FP16 cast."""
     read = ""
@@ -40,6 +55,12 @@ def _softmax(width, scale, fused, alpha_fused=False):
 def _emit(v, m, n, scale):
     symbol = f"tl_attention_v{v['id']}"
     blocks, width, depth = v["blocks"], v["width"], v["stages"]
+    tiles = m // 128
+    trips, slot = str(tiles // blocks), "bx"
+    if tiles % blocks:
+        # Reverse the slot index so the extra tiles land on high block IDs.
+        # Each iteration includes the complete MIX handshake and writeback.
+        trips, slot = f"({tiles} + bx) // {blocks}", f"({blocks - 1} - bx)"
     steps = n // width
     loop = f"T.serial({steps})"
     versions = inverse = ""
@@ -84,8 +105,8 @@ def build():
             maxima = T.alloc_shared((64,), "float32")
             sums = T.alloc_shared((64,), "float32")
             scales = T.alloc_shared((64,), "float32"){versions}
-            for group in T.serial({m // (128 * blocks)}):
-                row = (group * {blocks} + bx) * 128
+            for group in T.serial({trips}):
+                row = (group * {blocks} + {slot}) * 128
                 T.copy(Q[row:row + 128, :], q_l1)
                 with T.SimdVF():
                     init = S.pset(32)
@@ -126,12 +147,16 @@ def build():
 '''
 
 
-def _candidate(spec, index, width, depth, fused, reciprocal, alpha_fused=False):
+def _candidate(spec, index, width, depth, fused, reciprocal, alpha_fused=False, *, blocks=None):
     m, n, target = spec["m"], spec["n"], spec["target"]
     rows = m // 128
     if n // width < depth:
         return None
-    blocks = max(b for b in range(1, min(rows, target["aic"]) + 1) if rows % b == 0)
+    if blocks is None:
+        blocks = spec.get("query_schedule", {}).get("blocks")
+    if blocks is None:
+        blocks = max(b for b in range(1, min(rows, target["aic"]) + 1) if rows % b == 0)
+    require(1 <= blocks <= min(rows, target["aic"]), "查询分块数超过设备或工作量")
     # Per AIV. Only score and rescale buffers are versioned in UB.
     ub = 64 * (128 * 4 * 2 + 2 * 4 + width * 2 + (width + 1) * 4 * depth)
     if ub > target["ub_budget_bytes"]:
@@ -154,7 +179,7 @@ def _candidate(spec, index, width, depth, fused, reciprocal, alpha_fused=False):
     return v
 
 
-def design(plan):
+def design(plan, *, legacy=False):
     shape = attention_contract.match(plan)
     if not shape:
         return None
@@ -165,9 +190,14 @@ def design(plan):
     variants = []
     spec = dict(kind="attention", m=m, n=n, scale=scale, inputs=[m * 128, n * 128, n * 128],
                 size=m * 128, variants=variants, target=target)
+    blocks, schedule = _partition(m // 128, target["aic"])
+    if schedule and not legacy:
+        spec["query_schedule"] = schedule
+    if schedule and legacy:
+        blocks = schedule["uniform_blocks"]
     for width in (128, 64):
         for depth in (1, 2):
-            v = _candidate(spec, len(variants), width, depth, False, False)
+            v = _candidate(spec, len(variants), width, depth, False, False, blocks=blocks)
             if v:
                 variants.append(v)
     require(variants, "没有满足注意力分块和 UB 预算的候选")
@@ -187,11 +217,19 @@ def refine(design, profile, winner):
             continue
         extra.append(_candidate(design, len(current) + len(extra), v["width"], v["stages"],
                                 winner is None or v["fused"], winner is not None))
+    if winner is not None and design.get("query_schedule"):
+        # Keep matched uniform controls for the fused/reciprocal kernels.
+        # Append before alpha variants so the full parent remains a prefix.
+        uniform = design["query_schedule"]["uniform_blocks"]
+        for v in list(extra):
+            if v["fused"] and v["reciprocal"]:
+                extra.append(_candidate(design, len(current) + len(extra), v["width"], v["stages"],
+                                        True, True, blocks=uniform))
     if winner is not None and design.get("experiment") == "attention_alpha":
         # Pair both normalization choices with their original score-fused versions.
         for v in current + extra:
             if v["fused"]:
                 extra.append(_candidate(design, len(current) + len(extra), v["width"], v["stages"],
-                                        True, v["reciprocal"], True))
-    require(len(current) + len(extra) <= 24, "注意力候选数量超过搜索预算")
+                                        True, v["reciprocal"], True, blocks=v["blocks"]))
+    require(len(current) + len(extra) <= MAX_VARIANTS, "注意力候选数量超过搜索预算")
     return extra

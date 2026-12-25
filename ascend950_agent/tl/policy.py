@@ -4,6 +4,7 @@ from statistics import median
 
 from ..evaluator import ORDERED_PROTOCOL, context_id, evaluate, median_interval, require
 from ..rmsnorm.policy import ordered_baselines, schedule, split
+from .attention import MAX_VARIANTS
 from .plan import signature, tolerances
 
 REPEATS = 32
@@ -39,7 +40,7 @@ def queue(variants, profile):
 def groups(base, others, count, seed, independent):
     if not others:
         return [[base] for _ in range(count)]
-    return schedule(base, others, count, seed, independent, variant_count=24)
+    return schedule(base, others, count, seed, independent, variant_count=MAX_VARIANTS)
 
 
 def measured(record, base, order):

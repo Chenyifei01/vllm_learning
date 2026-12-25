@@ -88,6 +88,7 @@ class MixProfileRetry(unittest.TestCase):
         """Use the normal msOpProf table copying and archival path, replacing only the device process."""
         def launch(root, label, argv):
             self.assertEqual((label, argv[0]), (self.label, "msopprof"))
+            self.assertEqual("--warm-up=10" in argv, "query_schedule" in self.design)
             attempt = process.call_count
             sample = samples[attempt - 1]
             save(root / "launch-v0.json", dict(version=0, inputs="fixture"))
@@ -103,16 +104,19 @@ class MixProfileRetry(unittest.TestCase):
                 path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
                 return
             # A sample number selects the block with a 128 B residual.
+            schedule = self.design.get("query_schedule")
             path = folder / "Memory.csv"
             lines = path.read_text(encoding="utf-8").splitlines()
             lines[0] += ",read_main_memory_datas(KB),write_main_memory_datas(KB),aic_total_cycles"
             for j in range(1, len(lines)):
                 row = lines[j].split(",")
                 if row[1] == "cube0":
-                    if int(row[0]) == (0 if sample == "unpaired" else sample):
-                        row[3] = "0.125"
+                    if schedule:
+                        row[2] = str(288 * schedule["tiles_by_block"][int(row[0])])
+                    if int(row[0]) == (0 if sample in ("unpaired", "double") else sample):
+                        row[3] = "0.25" if sample == "double" else "0.125"
                         if sample != "unpaired":
-                            row[2] = str(float(row[2]) + 0.125)
+                            row[2] = str(float(row[2]) + float(row[3]))
                     lines[j] = ",".join(row + row[2:4] + [str(attempt)])
                 else:
                     lines[j] += ",NA,NA,NA"
@@ -176,6 +180,17 @@ class MixProfileRetry(unittest.TestCase):
         report = self.collect(0, 1, 1)
         self.assertIsNone(report["issue"])
         self.assertEqual(report["metrics"]["residual_blocks"], [1])
+
+    def test_uneven_loads_require_the_same_increment_in_adjacent_captures(self):
+        self.design["query_schedule"] = dict(tiles=29, blocks=28, tiles_by_block=[1] * 27 + [2])
+        self.design["variants"][0]["gm_to_l1_bytes"] = 29 * 288 * 1024
+        report = self.collect(0, "double", "double")
+        self.assertEqual(report["metrics"]["residual_bytes_per_block"], 256)
+        self.assertEqual(report["metrics"]["residual_blocks"], [0])
+        self.assertIn("128 B", read_case(self.first / "diagnosis.json")["issue"])
+        self.assertIn("256 B", read_case(self.second / "diagnosis.json")["issue"])
+        self.assertIsNone(report["issue"])
+        self.assertEqual(pipeline.diagnostic(self.design, self.root, 0), report)
 
     def test_clean_first_capture_is_not_retried(self):
         self.assertNotIn("first_attempt", self.collect("clean"))

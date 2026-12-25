@@ -141,6 +141,20 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "计时条件"):
                 selection.analyze(self.parents, self.children)
 
+    def test_partition_changes_are_not_alpha_only(self):
+        root, design, result = self.captures[self.children[0]]
+        with patch.dict(result["case"]["context"], blocks=1):
+            with self.assertRaisesRegex(ValueError, "分块数"):
+                selection._environment((root, design, result), 16)
+        run = dict(seed=950, version=29, min_gain=0.005, alpha=0.001, parameters=dict(alpha_fused=True),
+                   profiles=[dict(version=29, issue=None)],
+                   effects=[dict(version=13, single=False, changed=["alpha_fused", "blocks"], pairs=64,
+                                 interval=[0.1, 0.12], reduction=0.11)])
+        rows = [selection._paired(13, dict(run, seed=s)) for s in (950, 2027)]
+        follow = dict(decision="SEARCH_ONLY", comparison=dict(stable=True))
+        self.assertFalse(rows[0]["passed"])
+        self.assertEqual(selection._decision(13, follow, rows)[0], "REVIEW")
+
     def test_every_original_source_and_build_must_survive(self):
         for field in ("source", "build"):
             with self.subTest(field=field), ExitStack() as stack:

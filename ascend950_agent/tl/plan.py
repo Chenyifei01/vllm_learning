@@ -32,7 +32,7 @@ def _seal(kind, variants):
         compile(v["source"], "candidate.py", "exec")
 
 
-def make(source, spec):
+def make(source, spec, *, legacy_attention=False):
     experiment = None
     if isinstance(spec, dict) and "experiment" in spec:
         spec = spec.copy()
@@ -40,7 +40,7 @@ def make(source, spec):
         require(experiment == "attention_alpha", "未知的 TileLang 后续实验")
     plan = prepare(source, spec)
     design = (rms.design(plan, include_simd=True) or softmax.design(plan) or cv.design(plan)
-              or attention.design(plan) or point.design(plan))
+              or attention.design(plan, legacy=legacy_attention) or point.design(plan))
     design.update(query=plan["query"], scenario=plan["scenario_id"], golden=plan["source_sha256"],
                   tensors=plan["graph"]["tensors"], target=plan["spec"]["target"])
     if experiment:
@@ -78,6 +78,17 @@ def load(source, spec):
     return make(Path(source).read_text(encoding="utf-8-sig"), read_case(Path(spec)))
 
 
+def frozen_plan(root, digest):
+    """Recreate a legacy uniform plan only when its original digest matches."""
+    source = (root / "golden.txt").read_text(encoding="utf-8-sig")
+    spec = read_case(root / "spec.json")
+    design = make(source, spec)
+    if design.get("query_schedule") and signature(design) != digest:
+        design = make(source, spec, legacy_attention=True)
+    require(signature(design) == digest, "Golden、规格或设计不一致")
+    return design
+
+
 def save(path, obj):
     with path.open("x", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2, allow_nan=False)
@@ -102,6 +113,12 @@ def write(root, design):
                       "流水级数为编译请求。运行时核对 PTO、MIX 采集、精度与独立计时。"]
         if design.get("experiment") == "attention_alpha":
             lines.insert(7, "第二轮反馈将追加行修正系数的融合指数差对照，原始对照仍全部保留。")
+        if design.get("query_schedule"):
+            s = design["query_schedule"]
+            q, tail = divmod(s["tiles"], s["blocks"])
+            lines.insert(7, f"{s['tiles']} 个查询块由 {s['blocks']} 个逻辑块分担，每块处理 {q} 轮，"
+                         f"编号最高的 {tail} 个块各多处理一轮。原等分方案为 {s['uniform_blocks']} 块，"
+                         f"每块 {s['tiles'] // s['uniform_blocks']} 轮。两种方案保留同算法配对对照。")
     elif mixed:
         lines[2] = (f"FP16 × FP16 → FP32 · M={design['m']} K={design['k']} N={design['n']} · "
                     f"{design['target']['soc']} · {design['target']['aic']} AIC / {design['target']['aiv']} AIV")
