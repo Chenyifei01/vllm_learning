@@ -1,0 +1,8 @@
+tests/quant/test_cast_back.py::test_cast_back_per_token[num_tokens=512,hidden=128,fmt=e2m1,col=True,round=True,ue8m0=True,num_per_channels=32,out_dtype=fp32,]
+tests/quant/test_cast_back.py::test_cast_back_per_token[num_tokens=512,hidden=128,fmt=e2m1,col=True,round=True,ue8m0=True,num_per_channels=32,out_dtype=bf16,]
+tests/quant/test_cast_back.py::test_cast_back_per_token[num_tokens=512,hidden=128,fmt=e2m1,col=True,round=True,ue8m0=True,num_per_channels=128,out_dtype=fp32,]
+tests/quant/test_cast_back.py::test_cast_back_per_token[num_tokens=512,hidden=128,fmt=e2m1,col=True,round=True,ue8m0=True,num_per_channels=128,out_dtype=bf16,]
+tests/quant/test_per_block_cast_lossless.py::test_per_block_cast_lossless[num_tokens=512,hidden=128,in_use_tma_aligned_col_major_sf=False,in_round_sf=True,in_use_packed_ue8m0=False,out_use_tma_aligned_col_major_sf=False,out_round_sf=True,out_use_packed_ue8m0=False,out_sf_block=(1, 128),in_sf_block=(1, 32),]
+tests/quant/test_per_block_cast_lossless.py::test_per_block_cast_lossless[num_tokens=512,hidden=128,in_use_tma_aligned_col_major_sf=False,in_round_sf=True,in_use_packed_ue8m0=False,out_use_tma_aligned_col_major_sf=False,out_round_sf=True,out_use_packed_ue8m0=False,out_sf_block=(32, 32),in_sf_block=(1, 32),]
+tests/quant/test_per_block_cast_lossless.py::test_per_block_cast_lossless[num_tokens=512,hidden=128,in_use_tma_aligned_col_major_sf=False,in_round_sf=True,in_use_packed_ue8m0=False,out_use_tma_aligned_col_major_sf=False,out_round_sf=True,out_use_packed_ue8m0=False,out_sf_block=(128, 128),in_sf_block=(1, 32),]
+tests/quant/test_per_block_cast.py::test_per_block_cast[num_tokens=512,hidden=128,in_dtype=bf16,fmt=e2m1,col=False,round=True,ue8m0=False,block_size=(128, 128),]
