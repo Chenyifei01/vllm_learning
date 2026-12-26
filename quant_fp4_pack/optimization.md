@@ -1,12 +1,43 @@
-# 从原始编码到单次发射
+# quant_fp4_pack 优化开发记录
 
-## 送审版更新
+[算子算法与实现](algorithm.md) · [最终流水 trace.json](trace.json) · [PR #188](https://gitcode.com/cann/ops-tilelang/pull/188)
 
-[最新六项实测](README.md#六个性能用例)和[设备流水](trace.md)对应返回值接口。下文保留原草稿的七版实验，表中的 current 是支持预分配输出的历史版本。对比这两阶段时要区分输出分配方式。送审版增加两个单波区间，详见[调度表](design.md#最终调度表)。
+## 最终打包方案
+
+PR #188 只提交 `quant_fp4_pack(x)`。输入是已经编码的连续 ND `uint8` 张量，末维长度为偶数，输出通过返回值交付。短输入按总编码对数与向量核数的比例选择 4,096、6,144、12,288、16,384 对的单槽分块。大输入使用 19,456 对、四槽缓冲，每核共占 228 KiB UB。详细的分档依据、尾块处理和复现命令见[算子文章](algorithm.md)。
+
+性能以 Ascend 950DT 的 `msopprof` 采集为准。送审数据来自 `5676e91`，四个形状各取 20 次设备任务时延的中位数。8192 × 8192 的打包时延为 **34.9215 µs**，有效带宽 **2.8826 TB/s**，按 4 TB/s 折算为 **72.06%**。要达到 80%，同样的 96 MiB 读写需在 31.4573 µs 内完成。MTE2 活跃占比为 97.53%，后续值得验证让量化阶段直接产出紧凑字节，省掉中间编码的写回和重读。
+
+## 最终流水样本
+
+`trace.json` 来自 `cd8695b` 的 Pack 路径，输入为 8192 × 8192，调度为 56 核、每块 19,456 对、四槽。文件保留了 12 个采样核的 919 个可见区间。各核的 VECTOR 忙时合计 42.147 µs，其中与 MTE2 或 MTE3 重叠的部分合计 40.748 µs，约为 96.7%。跨核累加的忙时不能当成单次任务时延。
+
+## 历史调优实验
+
+以下记录保留了打包和解包共同开发阶段的取舍。V0 至 V5 及表中的“最终”均为当时的实验版本，`current` 支持预分配输出。文中解包参数、旧内核名和 `out` 接口仅用于解释历史数据。实验采用同批配对计时，不能与上面的 `msopprof` 数据跨批计算加速比。历史表格、脚本和原始记录的链接指向[当次归档](https://github.com/Chenyifei01/vllm_learning/tree/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack)。
+
+### 三种规模的打包演进
+
+单位为 µs，每格取 14 个轮均值的中位数。大输入从 V2 到 V3 明显提速，短输入却变慢，这也是后来为短输入增加单槽直接发射的原因。
+
+| 逻辑形状 | V0 | V1 | V2 | V3 | V4 | V5 | 最终 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8192 × 8192 | 280.0371 | 88.9783 | 85.2126 | 33.5648 | 33.5535 | 33.5155 | 33.4296 |
+| 4096 × 4096 | 65.2009 | 23.4305 | 22.4767 | 9.4046 | 9.4097 | 9.6676 | 9.5420 |
+| 32 × 4096 | 12.4096 | 1.4525 | 1.4257 | 1.6747 | 1.6057 | 1.3523 | 1.3520 |
+
+### 独立对照
+
+另有两批 8192 × 8192 的配对实验。每一行只在同批内比较，手写 AscendC 队列版与 TileLang 均使用 19,456 对、四槽分块。
+
+| 测量方式 | 对照实现 | 对照时延 µs | TileLang 时延 µs |
+|---|---|---:|---:|
+| 返回值接口，每轮 44 次 | PyTorch NPU 多算子 | 268.0069 | 34.2325 |
+| 预分配输出，每轮 48 次 | 手写 AscendC 队列版 | 34.8132 | 34.4931 |
 
 ## 如何读实验
 
-[全量对照](tables.md)来自最终同场测量。[搜索汇总](sweeps.csv)和 [逐轮记录](sweeps/)来自选型阶段。每组候选都和同组第一个版本配对。不拿相隔数分钟、频率或缓存状态不同的两段时延直接相除。各轮的时间是 AIV 设备执行时长之和除以调用次数，跨轮取中位数。对 PyTorch 多任务基线，这个口径排除了任务之间的空隙。对调用方可感知的端到端时延，还需另外测量框架调度、分配和队列等待。
+[全量对照](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/tables.md)来自最终同场测量。[搜索汇总](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps.csv)和 [逐轮记录](https://github.com/Chenyifei01/vllm_learning/tree/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/)来自选型阶段。每组候选都和同组第一个版本配对。不拿相隔数分钟、频率或缓存状态不同的两段时延直接相除。各轮的时间是 AIV 设备执行时长之和除以调用次数，跨轮取中位数。对 PyTorch 多任务基线，这个口径排除了任务之间的空隙。对调用方可感知的端到端时延，还需另外测量框架调度、分配和队列等待。
 
 每种版本先用同一个完整输入槽对照 CPU 取余和整除结果。先用预期字节逐位取反填充输出，检查结果等于独立参考、输入不变。然后完成 JIT 预热和不少于 40 次调用，遍历全部地址。候选通过这一检查才进入计时。穷举、异常、超大偏移与双后端编图针对最终接口另测。一次筛选成功不代表该实验分支已达到接口的全部质量要求。
 
@@ -16,14 +47,14 @@
 
 ## 计时器与失败复盘
 
-仓库计时器的 26 个形状方向组合都报 `aclrtDeviceL2CacheFlush failed: 207000`，见[原始失败条目和代表栈](standard_benchmark.md)。没有换掉公共计时器或把其他结果填进其基线。独立脚本通过 torch_npu.profiler 的 Level1 取 msprof FFTS 记录，统计 PipeUtilization。这里仍是同类设备记录，标准计时器无法提供第二份可比较的时间。大地址轮换只能减少缓存复用，不能证明所有访问都到达 HBM。
+仓库计时器的 26 个形状方向组合都报 `aclrtDeviceL2CacheFlush failed: 207000`，见[原始失败条目和代表栈](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/standard_benchmark.md)。没有换掉公共计时器或把其他结果填进其基线。独立脚本通过 torch_npu.profiler 的 Level1 取 msprof FFTS 记录，统计 PipeUtilization。这里仍是同类设备记录，标准计时器无法提供第二份可比较的时间。大地址轮换只能减少缓存复用，不能证明所有访问都到达 HBM。
 
 - 初次 PyTorch 字面量移位实验出现任务序号间隙，且主机等待明显。只累计 AIV 会遗漏部分工作，故弃用该记录。V0 改用设备标量和等价的乘 16、整数除 16，逐字节对照高低四位。先用 3 次调用测定每次的发射数，后续按实际记录数复核。
 - 两次早期搜索遇到 `struct.error: iterative unpacking requires a buffer of a multiple of 128 bytes`。当时的读取器逐切片解析，无法仅从异常推断是切片边界还是记录不完整。只保留报错前满足完整 2 × 7 配对的数据，余下形状重新实验。新读取器按切片序号拼接，检查序号连续和总长为 128 的倍数，按时间戳排序。
 - 正式读取器拒绝非正时长、AIC 与 AIV 混合、任务交叠、任务序号缺失、数量不符。序号按 16 位回绕，批次按整段调用拆分。在最小的解包形状，V0 的预轮换与计时合计可达 65536 条，不能用未处理回绕的 ID 排序。非法记录整批重采，最多尝试三次。CSV 保存每轮版本位置、计时次数、实测任务数、时延、AIV 周期和各流水段忙周期比例。
 - 初筛发现写缓存策略的表现与版本次序有关。后续 `prime`、`confirm`、`remaining`、`short` 和最终七版对照采用 `--prime`。每轮每版本先用自己的策略完整轮换输入一次，再从槽 0 开始计时。两段一起核验发射数和任务序号，只统计第二段。其余搜索使用整环预热和每轮完整轮换，没有在每次切换时另加一整环。
 
-## 版本与取舍
+## 历史版本与取舍
 
 | 版本 | 要解决的问题 | 代码变化及可证伪的预期 |
 | --- | --- | --- |
@@ -33,15 +64,15 @@
 | V3 | 隐藏搬运延迟 | 16384 对、四槽、T.Persistent、读端 NOTALLOC_KEEP。每次搬运更长，前后块有机会重叠 |
 | V4 | 避免小输入只用少数大块 | P ≤ 4096 C 时改为 1024 对双槽，其余保留 16384 对四槽。解包改成两次普通向量写回以支持 PTO |
 | V5 | 降低短输入调度开销，调整扩展和压缩的 DMA 比例 | 两个直接发射档位、展开侧 8192 × 6 或 10240 × 8。打包按数据量选 19456 × 4 或 10240 × 8，其中 3–24 MiB 输出尝试分配写缓存 |
-| 最终 | 排除写缓存相互影响，再缩减打包分档 | 打包除直接发射外统一为 19456 × 4，写端 NOTALLOC_CI。解包保持 V5。最终计时调用正式公开接口并传入 out |
+| 最终 | 排除写缓存相互影响，再缩减打包分档 | 打包除直接发射外统一为 19456 × 4，写端 NOTALLOC_CI。解包保持 V5。这一轮的打包计时使用草稿接口并传入 out |
 
-V1 本身已用基本 SIMD。V2 衡量向量布局指令能否替代显式交错。V3 同时改变块长、流水和读策略，所以需要固定其他条件的拆分实验。V2、V3 的实验性双路写回在本环境的 PTO lowering 失败，正式版保留可在两个后端运行的解包路径。版本参数和历史实验独立保存在 [variants.py](variants.py)，正式仓库仅保留最终实现。
+V1 本身已用基本 SIMD。V2 衡量向量布局指令能否替代显式交错。V3 同时改变块长、流水和读策略，所以需要固定其他条件的拆分实验。V2、V3 的实验性双路写回在本环境的 PTO lowering 失败，正式版保留可在两个后端运行的解包路径。版本参数和历史实验独立保存在 [variants.py](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/variants.py)，正式仓库仅保留最终实现。
 
 ## 从单因素试验到调度选择
 
 ### 位运算和寄存器
 
-[simd](sweeps/simd.csv) 固定 16384 对、四槽，在 8192 × 8192 比较。下表给出轮均值的中位数，单位 µs。
+[simd](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/simd.csv) 固定 16384 对、四槽，在 8192 × 8192 比较。下表给出轮均值的中位数，单位 µs。
 
 | 路径 | Pack | Unpack | 判断 |
 | --- | ---: | ---: | --- |
@@ -49,21 +80,21 @@ V1 本身已用基本 SIMD。V2 衡量向量布局指令能否替代显式交错
 | uint16 + vpack | 33.601 | 33.539 | 每 256 对要做两次半向量压缩 |
 | uint32 + vpack | 33.847 | 33.522 | 打包多一次位宽解释，未达到增益门槛 |
 
-后两项的 Unpack 都是同一个 uint16 扩展方案，用 vunpack 分出两半、左移、合并、掩码。两次时延的差异只是运行波动。SIMD 方案在本机逐字节核对过，但字操作没有稳定优势。对照 [tiles_large](sweeps/tiles_large.csv)，只改为双份或四份手动展开的 Pack 为 33.698、33.702 µs，原循环 33.711 µs，增加的静态指令没有带来稳定收益。
+后两项的 Unpack 都是同一个 uint16 扩展方案，用 vunpack 分出两半、左移、合并、掩码。两次时延的差异只是运行波动。SIMD 方案在本机逐字节核对过，但字操作没有稳定优势。对照 [tiles_large](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/tiles_large.csv)，只改为双份或四份手动展开的 Pack 为 33.698、33.702 µs，原循环 33.711 µs，增加的静态指令没有带来稳定收益。
 
 ### 数据移动
 
-- [tiles_large](sweeps/tiles_large.csv) 和 [tiles](sweeps/tiles.csv) 包含 4096 至 32768 对和 2、3、4、5、6、8 个版本。8192² 固定 16384 对，双槽、三槽、四槽和五槽的 Pack 分别为 34.472、33.875、33.711、33.686 µs，Unpack 为 33.394、32.687、32.350、32.118 µs。第五槽对这组数据的改进不足以单独决定全局调度。
-- [policies](sweeps/policies.csv) 同时比较跨步轮转、连续分段、缩减末轮空闲的核数、显式 T.Pipelined 和整块免裁剪。8192² 解包中，常规分配 33.821 µs、显式流水 33.168 µs、连续分段 33.552 µs、整块 33.141 µs，10240 对八槽为 32.175 µs。只覆盖整块的专用分支没有胜过通用方案。给解包输出分配写缓存达到 39.591 µs，需要避免这一回退。
-- [reuse](sweeps/reuse.csv) 让输入输出共享同一块 UB。压缩向低地址写，展开时把输入移到每槽的后半段，始终先读再写。8192² 的 Pack 从 33.612 变成 33.602 µs，Unpack 从 33.453 增至 34.381 µs。容量减小不等于能减少同步依赖，最终采用独立槽。
-- [small_pack](sweeps/small_pack.csv) 中 32 × 4096 的 256 对单槽需要多波执行，耗时 2.839 µs。1024 对双槽降至 1.615 µs，4096 对双槽进一步降至 1.375 µs。[direct](sweeps/direct.csv) 去掉持久循环后 4096 对的 Pack 和 Unpack 分别为 1.351 和 1.337 µs。256 × 1024 改用 6144 对单波，分别为 1.463 和 1.420 µs。小输入多启用核也会增加发射与尾部开销。
-- [crossover](sweeps/crossover.csv) 与 [neighborhood](sweeps/neighborhood.csv) 细查 8–20 Ki 对、读端 NORMAL_FV 与 NOTALLOC_KEEP / CLEAN、写端 NORMAL_FV 与 WBH_FV 等。展开侧对约 4 MiB 的输入保留分配读取，超出中等范围用不分配策略。3 与 6 MiB 是取采样规模之间的分界，未假设边界处存在硬件突变。
+- [tiles_large](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/tiles_large.csv) 和 [tiles](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/tiles.csv) 包含 4096 至 32768 对和 2、3、4、5、6、8 个版本。8192² 固定 16384 对，双槽、三槽、四槽和五槽的 Pack 分别为 34.472、33.875、33.711、33.686 µs，Unpack 为 33.394、32.687、32.350、32.118 µs。第五槽对这组数据的改进不足以单独决定全局调度。
+- [policies](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/policies.csv) 同时比较跨步轮转、连续分段、缩减末轮空闲的核数、显式 T.Pipelined 和整块免裁剪。8192² 解包中，常规分配 33.821 µs、显式流水 33.168 µs、连续分段 33.552 µs、整块 33.141 µs，10240 对八槽为 32.175 µs。只覆盖整块的专用分支没有胜过通用方案。给解包输出分配写缓存达到 39.591 µs，需要避免这一回退。
+- [reuse](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/reuse.csv) 让输入输出共享同一块 UB。压缩向低地址写，展开时把输入移到每槽的后半段，始终先读再写。8192² 的 Pack 从 33.612 变成 33.602 µs，Unpack 从 33.453 增至 34.381 µs。容量减小不等于能减少同步依赖，最终采用独立槽。
+- [small_pack](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/small_pack.csv) 中 32 × 4096 的 256 对单槽需要多波执行，耗时 2.839 µs。1024 对双槽降至 1.615 µs，4096 对双槽进一步降至 1.375 µs。[direct](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/direct.csv) 去掉持久循环后 4096 对的 Pack 和 Unpack 分别为 1.351 和 1.337 µs。256 × 1024 改用 6144 对单波，分别为 1.463 和 1.420 µs。小输入多启用核也会增加发射与尾部开销。
+- [crossover](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/crossover.csv) 与 [neighborhood](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/neighborhood.csv) 细查 8–20 Ki 对、读端 NORMAL_FV 与 NOTALLOC_KEEP / CLEAN、写端 NORMAL_FV 与 WBH_FV 等。展开侧对约 4 MiB 的输入保留分配读取，超出中等范围用不分配策略。3 与 6 MiB 是取采样规模之间的分界，未假设边界处存在硬件突变。
 
 ### 写入策略为何改回不分配
 
-[paired](sweeps/paired.csv) 中的 current 是当时的 V5 调度。other_tile、other_cache 和 other_depth 代表三个按区间选择的相邻方案，精确定义见 `variants.get_kernel`，名字不表示只变了一个参数。26 组中，只有 65536 × 128 与 1024 × 8194 打包的 other_depth 稳定胜出。两者均将 10240 对八槽的写策略从 NORMAL_FV 换成 NOTALLOC_CI。WBH_FV 的总中位数有时更低，正反顺序下没有通过相同门槛。
+[paired](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/paired.csv) 中的 current 是当时的 V5 调度。other_tile、other_cache 和 other_depth 代表三个按区间选择的相邻方案，精确定义见 `variants.get_kernel`，名字不表示只变了一个参数。26 组中，只有 65536 × 128 与 1024 × 8194 打包的 other_depth 稳定胜出。两者均将 10240 对八槽的写策略从 NORMAL_FV 换成 NOTALLOC_CI。WBH_FV 的总中位数有时更低，正反顺序下没有通过相同门槛。
 
-[prime](sweeps/prime.csv) 加入每版本独立预轮换后，重新把 V5 与八个候选放在相同条件下比较。下表为采用的 19456 对四槽方案相对 V5 的逐轮配对降幅中位数。
+[prime](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/prime.csv) 加入每版本独立预轮换后，重新把 V5 与八个候选放在相同条件下比较。下表为采用的 19456 对四槽方案相对 V5 的逐轮配对降幅中位数。
 
 | 逻辑形状 | 第一组 | 第二组 | 结论 |
 | --- | ---: | ---: | --- |
@@ -74,7 +105,7 @@ V1 本身已用基本 SIMD。V2 衡量向量布局指令能否替代显式交错
 | 8192 × 8192 | 0.24% | 0.26% | 与原档位无稳定差异，合并调度 |
 | 4096 × 1024 | −0.62% | 0.19% | V5 已是相同配置，显示测量波动 |
 
-因此保留一条通用长流打包路径，减少按尺寸切换。每个搜索点的中位数、上下界、达标轮数与判定可在 [sweeps.csv](sweeps.csv) 按 experiment 查询。晚一轮的绝对时间可能随设备状态变化，采用判断基于同批相对收益。
+因此保留一条通用长流打包路径，减少按尺寸切换。每个搜索点的中位数、上下界、达标轮数与判定可在 [sweeps.csv](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps.csv) 按 experiment 查询。晚一轮的绝对时间可能随设备状态变化，采用判断基于同批相对收益。
 
 ## 如何定位到设备指令
 
@@ -109,11 +140,11 @@ V1 本身已用基本 SIMD。V2 衡量向量布局指令能否替代显式交错
 
 初版 V1 的主路径两个方向各有 6 处设置和 6 处等待事件，V3 为 12 和 12，最终 Pack 为 12 和 12、Unpack 为 20 和 20。更多槽使首尾同步代码增长。最终小输入的单波路径仅有 4 和 4，不必在小数据上承担长流水的初始化及排空开销。
 
-## 七版同场结果与剩余差距
+## 七版同场结果与剩余差距（历史实验）
 
-[全量数据](latencies.csv)有 182 个版本与形状方向的组合，每个组合 14 个轮均值。合计 2010960 次计时调用，3065888 条 AIV 记录。每次 V0 打包和解包实测分别发射 6 和 4 个核函数，所有 TileLang 实现均为 1 个。共 2548 行，任务序号缺口为 0。每次计时前的整环轮换已从上述计数中剔除。
+[全量数据](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/latencies.csv)有 182 个版本与形状方向的组合，每个组合 14 个轮均值。合计 2010960 次计时调用，3065888 条 AIV 记录。每次 V0 打包和解包实测分别发射 6 和 4 个核函数，所有 TileLang 实现均为 1 个。共 2548 行，任务序号缺口为 0。每次计时前的整环轮换已从上述计数中剔除。
 
-在 [七版对照](tables.md) 的 26 组中，最终版相对 V0、V1 和 V2 各有 26 组达到配对门槛。相对 V3、V4 各有 12 组达到提升门槛，其他组不确定。相对 V5 有 6 组 Pack 达标，其余 20 组不确定。以上没有稳定退化组。不同阶段的判断应结合工作量分布。
+在 [七版对照](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/tables.md) 的 26 组中，最终版相对 V0、V1 和 V2 各有 26 组达到配对门槛。相对 V3、V4 各有 12 组达到提升门槛，其他组不确定。相对 V5 有 6 组 Pack 达标，其余 20 组不确定。以上没有稳定退化组。不同阶段的判断应结合工作量分布。
 
 - 8192 × 8192 上 V1 → V2 的 Pack 为 88.9783 → 85.2126 µs，Unpack 为 84.7026 → 83.5176 µs。改向量指令有效但仍受短块与单槽影响。V3 为 33.5648 与 32.3784 µs，大部分收益来自增大搬运、改变读策略和重叠流水。
 - 缩小块长可以让更多核参与很短的输入，但过多小任务的启动和同步会抵消收益。32 × 4096 的 V4 Pack 为 1.6057 µs，最终为 1.3520 µs。仅按逻辑字节数推算的时间为 0.049152 µs，这种场景看时延比带宽百分比更有意义。
@@ -128,15 +159,15 @@ V1 本身已用基本 SIMD。V2 衡量向量布局指令能否替代显式交错
 
 | 逐轮数据 | 配对比较数 | 最接近门槛的候选 | 两次配对中位降幅 | 达标轮数 |
 | --- | ---: | --- | ---: | ---: |
-| [6 个主要规模](sweeps/confirm.csv) | 108 | 4096 × 4096 Unpack，n10 | 0.7241% / 0.7599% | 2 / 1 |
-| [其余 5 个长流形状](sweeps/remaining.csv) | 70 | 1 × 16777216 Pack，t10s8 | 0.5637% / 0.5303% | 1 / 0 |
-| [2 个短流形状](sweeps/short.csv) | 20 | 256 × 1024 Pack，d5120 | 0.2372% / 0.1471% | 3 / 0 |
+| [6 个主要规模](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/confirm.csv) | 108 | 4096 × 4096 Unpack，n10 | 0.7241% / 0.7599% | 2 / 1 |
+| [其余 5 个长流形状](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/remaining.csv) | 70 | 1 × 16777216 Pack，t10s8 | 0.5637% / 0.5303% | 1 / 0 |
+| [2 个短流形状](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/sweeps/short.csv) | 20 | 256 × 1024 Pack，d5120 | 0.2372% / 0.1471% | 3 / 0 |
 
 共 198 项，89 项稳定较慢，109 项未达门槛，没有达到稳定提升 1% 的新配置。全部搜索共 14 组，1072 行版本汇总，15008 个轮均值。实测只涵盖指定的样本、该卡和这组工具链，不能外推到全部长度、所有设备或任意缓存状态。后续若有业务请求分布，可围绕 3 和 6 MiB 两侧加密测试，也可考察已有上游生产者直接输出紧凑布局，减少一次独立 GM 往返。融合会改变 API 边界，需要单独定义与计时。
 
 ## 单独采集主存与 L2 计数器
 
-用 [profile_pair.py](profile_pair.py) 从 CPU 准备输入，只发起 8192 × 8192 的 Pack 和 Unpack。msopprof 枚举的两个算子均为 quant_fp4_bytes_kernel，Block Dim 为 56。按 block_id 合并 Memory、MemoryUB、L2Cache 和 PipeUtilization 后，得到 [112 条向量核记录](counters.csv)。汇总脚本为 [counters.py](counters.py)。
+用 [profile_pair.py](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/profile_pair.py) 从 CPU 准备输入，只发起 8192 × 8192 的 Pack 和 Unpack。msopprof 枚举的两个算子均为 quant_fp4_bytes_kernel，Block Dim 为 56。按 block_id 合并 Memory、MemoryUB、L2Cache 和 PipeUtilization 后，得到 [112 条向量核记录](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/counters.csv)。汇总脚本为 [counters.py](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/counters.py)。
 
 | 方向 | Memory 读 / 写 KiB | 任务时长 µs | Memory 折算 GB/s | L2 读命中率 | MTE2 / MTE3 指令 |
 | --- | ---: | ---: | ---: | ---: | ---: |

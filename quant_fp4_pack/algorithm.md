@@ -201,9 +201,9 @@ T.copy(dst[:size], yf[pos:end], l2_cache_ctrl='NOTALLOC_CI')
 
 ## 7. 对着流水图找一次真正的重叠
 
-![8192 × 8192 的 FP4 Pack 在 core5.veccore0 上的完整流水和 14–20 µs 局部放大](trace.png)
+![8192 × 8192 的 FP4 Pack 在 core5.veccore0 上的完整流水和 14–20 µs 局部放大](https://raw.githubusercontent.com/Chenyifei01/vllm_learning/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/trace.png)
 
-[查看原图](trace.png) · [下载原始事件](trace.json) · [采样和选核方法](trace.md#采样范围)
+[查看原图](https://github.com/Chenyifei01/vllm_learning/blob/10927ea7aac308e9b9e034057565806c2b4c2318/quant_fp4_pack/trace.png) · [原始流水事件](trace.json) · [优化开发记录](optimization.md)
 
 这张图来自早期版本 `cd8695b` 的 Pack 路径，使用 `msopprof PipeTimeline` 采集。该形状与本文代码同样使用 56 个向量核、每块 19,456 对和四槽缓冲。上半图展示一个采样核，下半图放大同一核的 14–20 µs。读图时可以沿着 **16.75 µs** 画一条竖线。
 
@@ -214,6 +214,8 @@ T.copy(dst[:size], yf[pos:end], l2_cache_ctrl='NOTALLOC_CI')
 | 橙色 MTE3 | 16.710–17.074 µs | 写回已完成的输出 |
 
 这段紫色计算完整落在橙色写回区间内，绿色搬入也一直在进行。三个单元可以同时工作。图中没有标注块号，无法从颜色反推出每个事件对应哪一块。采样也可能把连续忙时合成一个长区间，因此长绿条不代表只发起了一次搬运。
+
+用查看器打开同目录的 `trace.json`，选中 `core5.veccore0` 即可找到图中这段流水。文件中 `ts` 和 `dur` 的单位均为微秒。静态图选了可见活动跨度最接近 12 个采样核中位数的核。
 
 再看全部 12 个采样核。对每个核先合并搬入和写回的时间区间，再与该核的向量忙时求交集，最后跨核累加。这样同时读写的时间只算一次。
 
@@ -272,14 +274,31 @@ OPS_TILELANG_TEST_LEVEL=2 TILELANG_DEFAULT_TARGET=pto \
 | 流水槽数、输入地址 | `test_quant_fp4_pack_graph[four-slot-tail]` | 检查第五轮复用、单对尾块和换址重放 |
 | GM 偏移计算 | `test_quant_fp4_pack_large_offsets` | 让写偏移跨过 2³¹ 字节、读偏移跨过 2³² 字节，需要足够空闲显存 |
 
-如果只想观察本文的大输入流水，在安装好打包算子后进入本文所在目录，使用[采集脚本](profile_pair.py) 的单向模式。先由调用环境选定空闲设备。
+要重新采集大输入的流水，先安装打包算子并由调用环境选好设备。下列命令在临时目录中创建采集脚本，保留本文随附的原始数据。参考结果在 CPU 上生成，采集的第一条设备内核就是打包算子。
 
 ```bash
 run=$(mktemp -d)
+cat > "$run/pack.py" <<'PYTHON'
+import torch
+import torch_npu
+from cann_ops_tilelang import quant_fp4_pack
+
+torch.manual_seed(1037)
+src = torch.randint(256, (8192, 8192), dtype=torch.uint8)
+expected = src[:, ::2] % 16 + (src[:, 1::2] % 16) * 16
+x = src.npu()
+torch.npu.synchronize()
+out = quant_fp4_pack(x)
+torch.npu.synchronize()
+assert torch.equal(out.cpu(), expected)
+assert torch.equal(x.cpu(), src)
+print('Verified pack')
+PYTHON
+
 TASK_QUEUE_ENABLE=0 msopprof --aic-metrics=PipeTimeline --warm-up=5 \
-    --launch-count=1 --replay-mode=kernel --output="$run" \
-    python -Bu profile_pair.py --direction pack --rows 8192
-find "$run" -name trace.json
+    --launch-count=1 --replay-mode=kernel --output="$run/profile" \
+    python -Bu "$run/pack.py"
+find "$run/profile" -name trace.json
 ```
 
 确认脚本打印 `Verified pack` 后，把生成的 `trace.json` 导入支持 Chrome Trace Event 的查看器。先找同一核上搬入、计算和写回都活跃的时段，再回到独立计时检查总时延。前者解释流水如何运行，后者才回答改动有没有让算子更快。
