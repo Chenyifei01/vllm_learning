@@ -1,5 +1,7 @@
 # Ascend 950DT 上的 FP4 原码打包与解包
 
+**先读算法**　[两个 FP4 编码怎样装进一个字节？从位运算到 Ascend 950 的四槽流水](algorithm.md) 只讲 PR #188 的打包实现和 `msopprof` 数据。下文保留早期打包与解包的配对实验。
+
 `quant_fp4_pack` 将相邻两个字节各自的低四位合成一个字节，`quant_fp4_unpack` 将其恢复为有序的四位编码。适用于已量化的权重或 KV 缓存。两者不做浮点量化、尺度计算或 E2M1 数值解码。
 
 [原始 trace.json](trace.json) · [PR 配图与图注](trace.md) · [调度表](design.md#最终调度表) · [算子提交 cd8695b](https://gitcode.com/Will_09/ops-tilelang/commit/cd8695ba45fced745a01704cc8e6043480c2c5a8)
