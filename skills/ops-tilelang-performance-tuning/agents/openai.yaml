@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ascend 算子性能调优"
+  short_description: "定位算子瓶颈，核算分块、片上内存与流水深度，验证调度收益"
+  default_prompt: "使用 $ops-tilelang-performance-tuning 分析当前算子的瓶颈并验证调优候选。"

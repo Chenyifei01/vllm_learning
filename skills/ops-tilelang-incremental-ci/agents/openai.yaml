@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ops-TileLang 增量 CI"
+  short_description: "核对 GitCode 实际合并提交，确认增量范围后再触发算子门禁"
+  default_prompt: "使用 $ops-tilelang-incremental-ci 检查当前算子 PR 的增量测试范围，说明能否触发 CI。"

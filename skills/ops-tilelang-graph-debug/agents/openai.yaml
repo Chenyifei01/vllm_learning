@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ascend 算子图模式故障排查"
+  short_description: "定位 torch.compile 断图、ACL Graph 重放、换址与配置失效问题"
+  default_prompt: "使用 $ops-tilelang-graph-debug 定位当前算子最早的图模式失败并核对逐次重放证据。"

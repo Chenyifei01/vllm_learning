@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ascend 算子流水 trace"
+  short_description: "采集并筛选可复核的原始 trace.json，逐核分析流水重叠和空泡"
+  default_prompt: "使用 $ops-tilelang-pipeline-trace 为当前算子筛选和校验可放进 PR 的流水图。"

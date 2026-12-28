@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ops-TileLang 算子送审"
+  short_description: "按 committer 视角审查算子、验证证据并隔离多个工作仓的改动"
+  default_prompt: "使用 $ops-tilelang-pr-review 审查当前算子和本次送审文件，列出合入前必须处理的问题。"

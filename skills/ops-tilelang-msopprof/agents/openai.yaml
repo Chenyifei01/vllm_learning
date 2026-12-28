@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ascend 算子性能验收"
+  short_description: "按 msopprof 设备任务校验时延、加速比、有效带宽与流水利用率"
+  default_prompt: "使用 $ops-tilelang-msopprof 核查当前算子的设备计时记录与对照结果。"
